@@ -124,6 +124,9 @@ impl IssuerClient for IssuerCoreClient {
         let response = self
             .http
             .post(url.as_str())
+            // Bounded like the plugin surfaces (§6.5): a hung backend
+            // fails the step, never parks the walk's handler forever.
+            .timeout(std::time::Duration::from_secs(30))
             .header("Authorization", format!("Bearer {assertion}"))
             .json(&serde_json::json!({
                 "credential": credential,
@@ -176,6 +179,7 @@ impl IssuerClient for IssuerCoreClient {
         };
         self.http
             .get(url.as_str())
+            .timeout(std::time::Duration::from_secs(5))
             .send()
             .await
             .is_ok_and(|response| response.status().is_success())

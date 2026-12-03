@@ -28,6 +28,7 @@ pub const LANGUAGE_VERSION: u32 = 1;
 /// A validated flow definition. All maps are `BTreeMap` so the
 /// canonical JSON (and thus the digest) is deterministic.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct FlowDefinition {
     /// The flow's name — the id flows are started by. Non-empty,
     /// `[a-z0-9-]` (it rides evidence and logs; a stable, boring token).
