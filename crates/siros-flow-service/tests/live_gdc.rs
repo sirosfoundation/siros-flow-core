@@ -428,3 +428,102 @@ mod issuer_core {
         serde_json::from_value(key.clone()).expect("the issuer's public key")
     }
 }
+
+/// The incident's live regression (issue #11): the EXACT call the
+/// issuance step makes — create_session with the credential spelling
+/// that started the incident — refuses LOUDLY at the embedded issuer,
+/// never falls through to another configuration's credential. The
+/// control (the identical call with the catalog's real vct) succeeds,
+/// proving the refusal was the id and nothing else.
+///
+/// Live-proven 2026-12-03 (the incident's closure): the bad spelling
+/// answers HTTP 404 `unsupported_credential`, the credential named; the
+/// control answers HTTP 201. The full story — no resolver fall-through
+/// anywhere, the login-leg bootstrapped OID misread as the flow's
+/// answer — is issue #11's record.
+#[tokio::test]
+#[ignore = "the live gdc deployment (LIVE_GDC_URL)"]
+async fn the_wrong_credential_spelling_refuses_loudly_live() {
+    let base = base();
+    let client = reqwest::Client::new();
+
+    // The deployment's own integrator identity — the same assertion
+    // the issuance step presents to the embedded backend.
+    let integrator_key_path = std::env::var("LIVE_GDC_INTEGRATOR_KEY").unwrap_or_else(|_| {
+        "/home/leifj/work/siros.org/sirosid-dev/fixtures/rendered/fly-gdc/vc-pki/flow_issuer_ec_private.pem"
+            .to_owned()
+    });
+    let integrator_key = load_pem_jwk(&integrator_key_path);
+    let integrator_assertion = sign_jwt(
+        &integrator_key,
+        "jwt",
+        &json!({
+            "iss": base_str(&base),
+            "sub": base_str(&base),
+            "aud": base_str(&base),
+            "iat": now(),
+            "exp": now() + 300,
+        }),
+        true,
+    );
+
+    // ── THE INCIDENT'S CALL: the bad credential spelling ────────────
+    let response = client
+        .post(format!("{}/api/v1/issuance/sessions", base_str(&base)))
+        .bearer_auth(&integrator_assertion)
+        .json(&json!({
+            "credential": "urn:ewb:eucc:1",
+            "subject": { "given_name": "Live", "family_name": "Refusal" },
+            "ttl_seconds": 300,
+        }))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let text = response.text().await.unwrap();
+    assert!(
+        !status.is_success(),
+        "the misspelled credential MUST refuse — an offer here is the fall-through live: HTTP {status}: {text}"
+    );
+    assert!(
+        text.contains("unsupported_credential") && text.contains("urn:ewb:eucc:1"),
+        "the refusal is loud and names the credential: HTTP {status}: {text}"
+    );
+
+    // ── THE CONTROL: the identical call with the catalog's real vct ──
+    // (the EUCC schema's full mandatory set — the registry's
+    // legal-person shape) succeeds, proving the refusal was the id.
+    let response = client
+        .post(format!("{}/api/v1/issuance/sessions", base_str(&base)))
+        .bearer_auth(&integrator_assertion)
+        .json(&json!({
+            "credential": "urn:eudi:eucc:1",
+            "subject": {
+                "registration_member_state": "SE",
+                "legal_person_status": "active",
+                "legal_person_name": "Nordic Tech Solutions AB",
+                "issuing_authority_id": "SE:BOLAGSVERKET",
+                "authentic_source_id": "SE:BOLAGSVERKET",
+                "legal_person_id": "SEBOLAG.5591234567",
+                "legal_form_type": "AB",
+                "issuing_authority": "Bolagsverket",
+                "issuance_date": "2026-12-03",
+                "authentic_source_name": "Bolagsverket",
+                "issuing_country": "SE",
+                "legal_representative": "Erik Lindström",
+                "registered_address": "Sveavägen 42, 111 34 Stockholm, Sweden",
+                "registration_date": "2015-06-01",
+                "legal_person_activity": "Computer programming activities"
+            },
+            "ttl_seconds": 300,
+        }))
+        .send()
+        .await
+        .unwrap();
+    let control_status = response.status();
+    let control_text = response.text().await.unwrap();
+    assert!(
+        control_status.is_success(),
+        "the control (the real vct) must succeed — else the refusal was not the id: HTTP {control_status}: {control_text}"
+    );
+}
