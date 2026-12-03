@@ -468,12 +468,34 @@ async fn the_wrong_credential_spelling_refuses_loudly_live() {
     );
 
     // ── THE INCIDENT'S CALL: the bad credential spelling ────────────
+    // The SAME subject as the control below (the full EUCC mandatory
+    // set): the only variable is the credential spelling, so the
+    // refusal is proven to be the id — never the subject, the caller,
+    // or the auth. (The resolver runs before the schema gate: the
+    // 0-match refusal names the credential, not a missing claim.)
+    let eucc_subject = json!({
+        "registration_member_state": "SE",
+        "legal_person_status": "active",
+        "legal_person_name": "Nordic Tech Solutions AB",
+        "issuing_authority_id": "SE:BOLAGSVERKET",
+        "authentic_source_id": "SE:BOLAGSVERKET",
+        "legal_person_id": "SEBOLAG.5591234567",
+        "legal_form_type": "AB",
+        "issuing_authority": "Bolagsverket",
+        "issuance_date": "2026-12-03",
+        "authentic_source_name": "Bolagsverket",
+        "issuing_country": "SE",
+        "legal_representative": "Erik Lindström",
+        "registered_address": "Sveavägen 42, 111 34 Stockholm, Sweden",
+        "registration_date": "2015-06-01",
+        "legal_person_activity": "Computer programming activities"
+    });
     let response = client
         .post(format!("{}/api/v1/issuance/sessions", base_str(&base)))
         .bearer_auth(&integrator_assertion)
         .json(&json!({
             "credential": "urn:ewb:eucc:1",
-            "subject": { "given_name": "Live", "family_name": "Refusal" },
+            "subject": eucc_subject,
             "ttl_seconds": 300,
         }))
         .send()
@@ -481,40 +503,30 @@ async fn the_wrong_credential_spelling_refuses_loudly_live() {
         .unwrap();
     let status = response.status();
     let text = response.text().await.unwrap();
-    assert!(
-        !status.is_success(),
-        "the misspelled credential MUST refuse — an offer here is the fall-through live: HTTP {status}: {text}"
+    assert_eq!(
+        status,
+        reqwest::StatusCode::NOT_FOUND,
+        "the misspelled credential answers the unsupported-credential class: HTTP {status}: {text}"
+    );
+    let reply: Value =
+        serde_json::from_str(&text).unwrap_or_else(|_| panic!("the refusal body: {text}"));
+    assert_eq!(
+        reply["error"], "unsupported_credential",
+        "the stable code, not any 5xx: {text}"
     );
     assert!(
-        text.contains("unsupported_credential") && text.contains("urn:ewb:eucc:1"),
-        "the refusal is loud and names the credential: HTTP {status}: {text}"
+        text.contains("urn:ewb:eucc:1"),
+        "the refusal names the credential: {text}"
     );
 
     // ── THE CONTROL: the identical call with the catalog's real vct ──
-    // (the EUCC schema's full mandatory set — the registry's
-    // legal-person shape) succeeds, proving the refusal was the id.
+    // (only the credential spelling differs) succeeds.
     let response = client
         .post(format!("{}/api/v1/issuance/sessions", base_str(&base)))
         .bearer_auth(&integrator_assertion)
         .json(&json!({
             "credential": "urn:eudi:eucc:1",
-            "subject": {
-                "registration_member_state": "SE",
-                "legal_person_status": "active",
-                "legal_person_name": "Nordic Tech Solutions AB",
-                "issuing_authority_id": "SE:BOLAGSVERKET",
-                "authentic_source_id": "SE:BOLAGSVERKET",
-                "legal_person_id": "SEBOLAG.5591234567",
-                "legal_form_type": "AB",
-                "issuing_authority": "Bolagsverket",
-                "issuance_date": "2026-12-03",
-                "authentic_source_name": "Bolagsverket",
-                "issuing_country": "SE",
-                "legal_representative": "Erik Lindström",
-                "registered_address": "Sveavägen 42, 111 34 Stockholm, Sweden",
-                "registration_date": "2015-06-01",
-                "legal_person_activity": "Computer programming activities"
-            },
+            "subject": eucc_subject,
             "ttl_seconds": 300,
         }))
         .send()

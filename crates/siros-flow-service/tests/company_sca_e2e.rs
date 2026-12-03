@@ -454,7 +454,12 @@ async fn one_transaction_two_credentials_the_company_sca_end_to_end() {
         "vct": "urn:eudi:pid:1",
         "iat": now - 10,
         "exp": now + 100_000,
-        "id": "pid-7f3e",
+        // The ARF-PID shape: NO `id` claim — the registry schemas
+        // carry none (ADR 002: identity is `nonce` + wallet-derived
+        // pseudonyms). The fixture deliberately omits it so the e2e
+        // proves the flow's query no longer requires it: the OLD
+        // query (path: [id]) would refuse this presentation, the
+        // registry-shaped one passes.
         "given_name": "Anna",
         "family_name": "Andahl",
         "birthdate": "1985-05-05",
@@ -462,7 +467,6 @@ async fn one_transaction_two_credentials_the_company_sca_end_to_end() {
     pid_spec.holder_pub = Some(testutil::public_of(&holder));
     pid_spec.x5c_der = vec![pid_issuer_cert];
     pid_spec.conceal = vec![
-        vec![Seg::Key("id")],
         vec![Seg::Key("given_name")],
         vec![Seg::Key("family_name")],
         vec![Seg::Key("birthdate")],
@@ -502,7 +506,7 @@ async fn one_transaction_two_credentials_the_company_sca_end_to_end() {
         )
         .unwrap()
     };
-    let pid_presentation = kb(&issued_pid, &[0, 1, 2, 3]);
+    let pid_presentation = kb(&issued_pid, &[0, 1, 2]);
     let poa_presentation = kb(&issued_poa, &[0, 1, 2]);
 
     // 4. direct_post.jwt: ONE POST carrying BOTH credentials —
@@ -722,7 +726,12 @@ async fn the_wrong_attorney_refuses_the_flow_fail_closed() {
         "vct": "urn:eudi:pid:1",
         "iat": now - 10,
         "exp": now + 100_000,
-        "id": "pid-7f3e",
+        // The ARF-PID shape: NO `id` claim — the registry schemas
+        // carry none (ADR 002: identity is `nonce` + wallet-derived
+        // pseudonyms). The fixture deliberately omits it so the e2e
+        // proves the flow's query no longer requires it: the OLD
+        // query (path: [id]) would refuse this presentation, the
+        // registry-shaped one passes.
         "given_name": "Anna",
         "family_name": "Andahl",
         "birthdate": "1985-05-05",
@@ -730,7 +739,6 @@ async fn the_wrong_attorney_refuses_the_flow_fail_closed() {
     pid_spec.holder_pub = Some(testutil::public_of(&holder));
     pid_spec.x5c_der = vec![pid_issuer_cert];
     pid_spec.conceal = vec![
-        vec![Seg::Key("id")],
         vec![Seg::Key("given_name")],
         vec![Seg::Key("family_name")],
         vec![Seg::Key("birthdate")],
@@ -770,7 +778,7 @@ async fn the_wrong_attorney_refuses_the_flow_fail_closed() {
     };
     let body = serde_json::to_vec(&json!({
         "vp_token": {
-            "pid": [kb(&issued_pid, &[0, 1, 2, 3])],
+            "pid": [kb(&issued_pid, &[0, 1, 2])],
             "poa": [kb(&issued_poa, &[0, 1, 2])]
         },
         "state": oid4vp_state,
