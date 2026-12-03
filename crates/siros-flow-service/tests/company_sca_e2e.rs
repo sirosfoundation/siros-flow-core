@@ -371,8 +371,14 @@ fn start_body(attorney: &str) -> Value {
     })
 }
 
-#[tokio::test]
-async fn one_transaction_two_credentials_the_company_sca_end_to_end() {
+/// The full company-SCA journey for ONE PID generation: the happy
+/// path (presentation → binds → issuance → redemption → the merged-
+/// subject oracle) driven by a PID of the given vct. The test below
+/// runs all three registry generations through it — the flow's
+/// `vct_values` list must accept each (the old single-spelling query
+/// would refuse the arf pair, so this is the regression for the
+/// flow's PID-query fix, not a bystander).
+async fn company_sca_journey(pid_vct: &str) {
     use siros_verifier_core::sdjwt::HashAlg;
     use siros_verifier_core::testutil::{self, IssueSpec, KbSpec, Seg};
 
@@ -451,7 +457,7 @@ async fn one_transaction_two_credentials_the_company_sca_end_to_end() {
 
     let mut pid_spec = IssueSpec::new(json!({
         "iss": "https://pid-issuer.example",
-        "vct": "urn:eudi:pid:1",
+        "vct": pid_vct,
         "iat": now - 10,
         "exp": now + 100_000,
         // The ARF-PID shape: NO `id` claim — the registry schemas
@@ -662,6 +668,21 @@ async fn one_transaction_two_credentials_the_company_sca_end_to_end() {
         .await
         .unwrap();
     assert_eq!(status["state"], "completed");
+}
+
+#[tokio::test]
+async fn one_transaction_two_credentials_the_company_sca_end_to_end() {
+    // All three registry PID generations drive the full journey — the
+    // flow's vct_values list must accept each (the old single-spelling
+    // query would refuse the arf pair, so the journey is the
+    // regression for the flow's PID-query fix).
+    for pid_vct in [
+        "urn:eudi:pid:1",
+        "urn:eudi:pid:arf-1.5:1",
+        "urn:eudi:pid:arf-1.8:1",
+    ] {
+        company_sca_journey(pid_vct).await;
+    }
 }
 
 #[tokio::test]

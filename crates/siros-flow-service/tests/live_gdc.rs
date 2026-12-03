@@ -520,7 +520,9 @@ async fn the_wrong_credential_spelling_refuses_loudly_live() {
     );
 
     // ── THE CONTROL: the identical call with the catalog's real vct ──
-    // (only the credential spelling differs) succeeds.
+    // (only the credential spelling differs) creates a REAL session —
+    // HTTP 201 with a JSON body carrying an offer_uri (the shape
+    // IssuerCoreClient::create_session requires), not merely any 2xx.
     let response = client
         .post(format!("{}/api/v1/issuance/sessions", base_str(&base)))
         .bearer_auth(&integrator_assertion)
@@ -534,8 +536,17 @@ async fn the_wrong_credential_spelling_refuses_loudly_live() {
         .unwrap();
     let control_status = response.status();
     let control_text = response.text().await.unwrap();
-    assert!(
-        control_status.is_success(),
-        "the control (the real vct) must succeed — else the refusal was not the id: HTTP {control_status}: {control_text}"
+    assert_eq!(
+        control_status,
+        reqwest::StatusCode::CREATED,
+        "the control creates the session: HTTP {control_status}: {control_text}"
     );
+    let control: Value = serde_json::from_str(&control_text)
+        .unwrap_or_else(|_| panic!("the control body is JSON: {control_text}"));
+    let offer_uri = control["offer_uri"]
+        .as_str()
+        .filter(|uri| !uri.is_empty())
+        .unwrap_or_else(|| panic!("the control carries a real offer_uri: {control_text}"));
+    let _ = offer_uri; // the session exists; redeeming it is the round
+                       // trip's job, not the decider's
 }
