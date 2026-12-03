@@ -50,7 +50,16 @@ fn cert_chain(private: &jose_rs::jwk::Jwk, host: &str) -> String {
     // what trust rides on).
     let params = rcgen::CertificateParams::new(vec![host.to_string()]).unwrap();
     let chain = params.self_signed(&kp).unwrap();
-    let path = std::env::temp_dir().join(format!("flow-chain-{}.pem", std::process::id()));
+    // Unique per call: two tests write their chain concurrently in
+    // ONE process (same pid) — a shared path races (one truncates
+    // while the other's config read parses). The same discipline as
+    // key_file above.
+    static CHAINS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let path = std::env::temp_dir().join(format!(
+        "flow-chain-{}-{}.pem",
+        std::process::id(),
+        CHAINS.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ));
     std::fs::write(&path, chain.pem()).unwrap();
     path.display().to_string()
 }
