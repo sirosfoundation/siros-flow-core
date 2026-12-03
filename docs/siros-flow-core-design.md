@@ -555,6 +555,20 @@ Two rules keep the vocabulary honest:
   (base presentation) plus a `merge` map (context paths → claim paths).
   No computation, no plugins — a mismatch of shapes is a refusal at
   definition-validation time where checkable, at runtime otherwise.
+- **Start-time validation (issue #11, added 2026-12-04):** a
+  deployment embedding its issuer validates every flow's `credential`
+  ids against the **loaded catalog at flow START** — a flow the
+  deployment cannot complete refuses with the same stable
+  `unsupported_credential` token the session-create refuses with,
+  before any wallet interaction (no request arms). Per-start, not
+  per-boot, deliberately: a deployment may ship flows whose
+  credentials only other catalogs carry (the repo's own demo set
+  does), and each such flow refuses at *its* start while the
+  deployment keeps serving what it can complete — a boot refusal
+  would make the shipped set undeployable on the reference
+  deployment. External-issuer deployments have no local catalog: the
+  backend's own loud refusal is the backstop (live-proven on gdc —
+  issue #11's decider: the 0-match 404).
 - The pre-auth offer or authorization challenge rides the step's
   carrier back to the target wallet (§7): a credential-offer deep link /
   QR, or a WMP `oid4vci` flow start carrying `credential_offer_uri`.

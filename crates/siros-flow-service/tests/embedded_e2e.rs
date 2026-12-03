@@ -854,3 +854,137 @@ allow_any_redirect_uri = false
     // call is the same wire the service stub exercises; the read
     // side is what this test proves.)
 }
+
+// ─── The issue #11 start-time validation ────────────────────────────────────
+
+/// A flow whose `issuance` step names a credential the deployment's
+/// embedded catalog does not carry refuses at flow START — loudly,
+/// with the same stable token the embedded issuer's session-create
+/// refuses with (`unsupported_credential`), BEFORE any wallet
+/// interaction (no presentation arms, no QR exists to scan). The
+/// control in the same bed: a flow whose issuance the catalog DOES
+/// carry starts and parks on its presentation normally.
+///
+/// The design call this encodes (issue #11's record): the validation
+/// fires per-START, not per-boot — a deployment may ship flows whose
+/// credentials only other catalogs carry (the repo's own demo set
+/// does), and each such flow refuses at ITS start while the
+/// deployment keeps serving the flows it can complete. The runtime
+/// refusal (the backend's own loud 0-match, live-proven on gdc)
+/// remains the backstop for external-issuer deployments.
+#[tokio::test]
+async fn an_unissuable_credential_refuses_the_flow_start() {
+    let (verifier_key_path, _verifier_key) = key_file("start-validation-verifier");
+    let (issuer_key_path, _issuer_key) = key_file("start-validation-issuer");
+    let (integrator_key_path, _integrator_key) = key_file("start-validation-integrator");
+    let testdata = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../testdata")
+        .display()
+        .to_string();
+
+    // The definitions dir: one flow the catalog cannot issue, one it
+    // can. Unique per call (the concurrent-test temp-path discipline).
+    static DIRS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "flow-start-validation-{}-{}",
+        std::process::id(),
+        DIRS.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let presentation = r#"  - presentation:
+      id: present-pid
+      request:
+        - id: pid
+          format: dc+sd-jwt
+          meta: { vct_values: ["urn:eudi:pid:1"] }
+          claims:
+            - { path: [given_name] }
+            - { path: [family_name] }
+      require: [pid]
+"#;
+    std::fs::write(
+        dir.join("unissuable-fixture.yaml"),
+        format!(
+            "flow: unissuable-fixture\nlanguage_version: 1\nsteps:\n{presentation}  - issuance:\n      id: issue-unissuable\n      credential: \"urn:ewb:not-in-catalog:1\"\n      subject: {{from: {{input: subject, path: []}}}}\n"
+        ),
+    )
+    .unwrap();
+    std::fs::write(
+        dir.join("issuable-fixture.yaml"),
+        format!(
+            "flow: issuable-fixture\nlanguage_version: 1\nsteps:\n{presentation}  - issuance:\n      id: issue-issuable\n      credential: \"urn:eudi:ehic:1\"\n      subject: {{from: {{input: subject, path: []}}}}\n"
+        ),
+    )
+    .unwrap();
+
+    // The app: the embedded issuer with the testdata catalog (which
+    // carries urn:eudi:ehic:1 and NOT urn:ewb:not-in-catalog:1). No PDP
+    // (absent ⇒ fail-closed; no trust decision runs during a start),
+    // the local status list (the embedded default — no status service
+    // to stub).
+    let dir_displayed = dir.display().to_string();
+    let chain_path = cert_chain(&_verifier_key, "flow.local");
+    let config = Config::from_toml_str(&format!(
+        r#"
+[service]
+public_url = "http://127.0.0.1:9"
+
+[definitions]
+dir = "{dir_displayed}"
+
+[signing]
+jwk_path = "{verifier_key_path}"
+# The control flow arms a presentation: the request object's x5c is
+# the verifier role's identity (the wallet/PDP trust surface).
+cert_chain_path = "{chain_path}"
+
+[issuer]
+status_mode = "local"
+integrator_id = "https://flow.local/integrator"
+integrator_key_path = "{integrator_key_path}"
+
+[embedded.issuer]
+url = "http://127.0.0.1:9"
+
+[embedded.catalog]
+static_dir = "{testdata}/ts11"
+refresh_seconds = 0
+
+[embedded.signing]
+jwk_path = "{issuer_key_path}"
+"#
+    ))
+    .unwrap();
+    let app = build(&config).await.unwrap();
+    let state = &app.state;
+
+    // THE REFUSAL: the unissuable flow's start names the flow, the
+    // step, and the credential — and never arms a presentation.
+    let unissuable = state.definitions.get("unissuable-fixture").unwrap();
+    let error = siros_flow_service::driver::start_flow(state, unissuable, json!({}), 600)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "unsupported_credential", "{error}");
+    assert!(
+        error.message.contains("urn:ewb:not-in-catalog:1")
+            && error.message.contains("issue-unissuable"),
+        "the refusal names the credential and the step: {error}"
+    );
+
+    // THE CONTROL: the issuable flow starts and parks on its
+    // presentation against the same catalog.
+    let issuable = state.definitions.get("issuable-fixture").unwrap();
+    let awaiting = siros_flow_service::driver::start_flow(state, issuable, json!({}), 600)
+        .await
+        .expect("the issuable flow starts");
+    assert!(
+        awaiting.jar.contains('.'),
+        "the control armed its presentation (the request object): {}",
+        awaiting.jar
+    );
+    let record = state.store.get(&awaiting.flow_instance).await.unwrap();
+    assert!(
+        record.unwrap().armed.is_some(),
+        "the control parked on its presentation — the refusal above was the validation, not the walk"
+    );
+}
