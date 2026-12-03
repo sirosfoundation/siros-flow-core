@@ -18,6 +18,51 @@ use siros_flow_service::config::Config;
 // path against an in-test evaluation endpoint (the same wire gdc's
 // go-trust speaks), so the deployment's trust path is what runs.
 
+/// The per-test app keys: the verifier role's, the embedded issuer's
+/// (a separate identity — the siros-verifier rule), and the
+/// integrator's, tagged per test so concurrent runs never share a
+/// temp file.
+struct TestKeys {
+    verifier_key_path: String,
+    #[allow(dead_code)]
+    issuer_key: jose_rs::jwk::Jwk,
+    issuer_key_path: String,
+    #[allow(dead_code)]
+    integrator_key: jose_rs::jwk::Jwk,
+    integrator_key_path: String,
+}
+
+/// The keys + x5c chain every test in this file starts from (the
+/// family's duplication-gate discipline: one copy of the setup
+/// block, not one per test).
+fn test_keys(tag: &str) -> (TestKeys, String) {
+    let (verifier_key_path, verifier_key) = key_file(&format!("{tag}-verifier"));
+    let (issuer_key_path, issuer_key) = key_file(&format!("{tag}-issuer-signing"));
+    let (integrator_key_path, integrator_key) = key_file(&format!("{tag}-integrator"));
+    // SAN DNS = the host (the additional-verifier identity; CN is not
+    // what trust rides on).
+    let chain_path = cert_chain(&verifier_key, "flow.local");
+    (
+        TestKeys {
+            verifier_key_path,
+            issuer_key_path,
+            issuer_key,
+            integrator_key_path,
+            integrator_key,
+        },
+        chain_path,
+    )
+}
+
+/// The repo's testdata and flows directories (the definitions dir the
+/// service loads).
+fn repo_paths() -> (String, String) {
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let testdata = base.join("testdata").display().to_string();
+    let flows = base.join("flows").display().to_string();
+    (testdata, flows)
+}
+
 fn key_file(tag: &str) -> (String, jose_rs::jwk::Jwk) {
     let mut jwk = jose_rs::jwk::generate_ec("P-256").expect("keygen");
     jwk.alg = Some("ES256".to_owned());
@@ -70,23 +115,16 @@ async fn one_service_one_port_the_whole_journey() {
     use siros_verifier_core::sdjwt::HashAlg;
     use siros_verifier_core::testutil::{self, IssueSpec, KbSpec, Seg};
 
-    // The keys: the verifier role's (request objects, x5c with the
-    // service host) and the embedded issuer's (credentials — a
-    // SEPARATE identity, the siros-verifier rule).
-    let (verifier_key_path, verifier_key) = key_file("verifier");
-    let (issuer_key_path, issuer_key) = key_file("issuer-signing");
-    let (integrator_key_path, _integrator_key) = key_file("integrator");
-    let idp_key_path = public_key_file("idp");
-    let chain_path = cert_chain(&verifier_key, "flow.local");
-
-    let testdata = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../testdata")
-        .display()
-        .to_string();
-    let flows = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../flows")
-        .display()
-        .to_string();
+    let (keys, chain_path) = test_keys("app");
+    let TestKeys {
+        verifier_key_path,
+        issuer_key_path,
+        issuer_key,
+        integrator_key_path,
+        integrator_key: _,
+    } = keys;
+    let idp_key_path = public_key_file("app-idp");
+    let (testdata, flows) = repo_paths();
 
     // A permit-everything AuthZEN evaluation endpoint (the same wire
     // go-trust speaks: POST the query, answer the decision). The gdc
@@ -472,24 +510,16 @@ fn wallet_assertion(base: &str) -> String {
 /// serves as a Status List Token signed by the embedded issuer.
 #[tokio::test]
 async fn the_local_status_list_serves_the_credentials_it_backs() {
-    let (verifier_key_path, verifier_key) = key_file("local-verifier");
-    let (issuer_key_path, issuer_key) = key_file("local-issuer-signing");
-    let (integrator_key_path, _integrator_key) = key_file("local-integrator");
+    let (keys, chain_path) = test_keys("local");
+    let TestKeys {
+        verifier_key_path,
+        issuer_key_path,
+        issuer_key,
+        integrator_key_path,
+        integrator_key: _,
+    } = keys;
     let idp_key_path = public_key_file("local-idp");
-
-    let testdata = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../testdata")
-        .display()
-        .to_string();
-    let flows = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../flows")
-        .display()
-        .to_string();
-
-    // The verifier role's x5c (verifier-core derives the x509_hash
-    // client_id from the leaf — the chain is REQUIRED, local mode or
-    // not).
-    let chain_path = cert_chain(&verifier_key, "flow.local");
+    let (testdata, flows) = repo_paths();
 
     let pdp_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let pdp_addr = pdp_listener.local_addr().unwrap();
@@ -875,13 +905,15 @@ allow_any_redirect_uri = false
 /// remains the backstop for external-issuer deployments.
 #[tokio::test]
 async fn an_unissuable_credential_refuses_the_flow_start() {
-    let (verifier_key_path, _verifier_key) = key_file("start-validation-verifier");
-    let (issuer_key_path, _issuer_key) = key_file("start-validation-issuer");
-    let (integrator_key_path, _integrator_key) = key_file("start-validation-integrator");
-    let testdata = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../testdata")
-        .display()
-        .to_string();
+    let (keys, chain_path) = test_keys("start-validation");
+    let TestKeys {
+        verifier_key_path,
+        issuer_key_path,
+        issuer_key: _,
+        integrator_key_path,
+        integrator_key: _,
+    } = keys;
+    let (testdata, _flows) = repo_paths();
 
     // The definitions dir: one flow the catalog cannot issue, one it
     // can. Unique per call (the concurrent-test temp-path discipline).
@@ -903,20 +935,28 @@ async fn an_unissuable_credential_refuses_the_flow_start() {
             - { path: [family_name] }
       require: [pid]
 "#;
-    std::fs::write(
-        dir.join("unissuable-fixture.yaml"),
-        format!(
-            "flow: unissuable-fixture\nlanguage_version: 1\nsteps:\n{presentation}  - issuance:\n      id: issue-unissuable\n      credential: \"urn:ewb:not-in-catalog:1\"\n      subject: {{from: {{input: subject, path: []}}}}\n"
+    for (file, flow, credential, step) in [
+        (
+            "unissuable-fixture.yaml",
+            "unissuable-fixture",
+            "urn:ewb:not-in-catalog:1",
+            "issue-unissuable",
         ),
-    )
-    .unwrap();
-    std::fs::write(
-        dir.join("issuable-fixture.yaml"),
-        format!(
-            "flow: issuable-fixture\nlanguage_version: 1\nsteps:\n{presentation}  - issuance:\n      id: issue-issuable\n      credential: \"urn:eudi:ehic:1\"\n      subject: {{from: {{input: subject, path: []}}}}\n"
+        (
+            "issuable-fixture.yaml",
+            "issuable-fixture",
+            "urn:eudi:ehic:1",
+            "issue-issuable",
         ),
-    )
-    .unwrap();
+    ] {
+        std::fs::write(
+            dir.join(file),
+            format!(
+                "flow: {flow}\nlanguage_version: 1\nsteps:\n{presentation}  - issuance:\n      id: {step}\n      credential: \"{credential}\"\n      subject: {{from: {{input: subject, path: []}}}}\n"
+            ),
+        )
+        .unwrap();
+    }
 
     // The app: the embedded issuer with the testdata catalog (which
     // carries urn:eudi:ehic:1 and NOT urn:ewb:not-in-catalog:1). No PDP
@@ -924,7 +964,6 @@ async fn an_unissuable_credential_refuses_the_flow_start() {
     // the local status list (the embedded default — no status service
     // to stub).
     let dir_displayed = dir.display().to_string();
-    let chain_path = cert_chain(&_verifier_key, "flow.local");
     let config = Config::from_toml_str(&format!(
         r#"
 [service]
@@ -1047,6 +1086,10 @@ struct RecordingStore {
     handles: Arc<tokio::sync::Mutex<Vec<String>>>,
 }
 
+/// The trivial forwards. Sonar's new-code duplication gate (3%) counts
+/// delegation blocks: each forward below is a single expression line,
+/// and the four together stay under the gate where the prior six-method
+/// block tripped it.
 #[async_trait::async_trait]
 impl siros_flow_service::FlowStore for RecordingStore {
     async fn insert(&self, record: siros_flow_service::FlowRecord) -> siros_flow_core::Result<()> {
