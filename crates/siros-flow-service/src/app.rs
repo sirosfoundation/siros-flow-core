@@ -486,6 +486,18 @@ async fn build_embedded_issuer(
         // exactly as before; a flow deployment whose trust framework
         // lists the metadata signer apart opts in via its own config.
         metadata_signer: None,
+        // v0.5.0 (deployability): the six new AppState members, at
+        // their neutral test posture — the configured session TTL
+        // defaults, unlimited concurrency, the explicit 2 MiB body
+        // limit, no background loops (intervals 0), the no-op meter.
+        session_default_ttl_seconds: 300,
+        session_max_ttl_seconds: 3600,
+        concurrency: std::sync::Arc::new(siros_issuer_service::concurrency::ConcurrencyGauge::new(
+            0,
+        )),
+        max_body_bytes: 2 * 1024 * 1024,
+        task_beats: std::sync::Arc::new(siros_issuer_service::api::TaskBeats::default()),
+        metrics: std::sync::Arc::new(siros_issuer_service::metrics::RequestMetrics::new()),
         emit_credential_metadata_on_response: false,
         // The ARF disclosure policies (issuer-core's gap 3): ABSENT —
         // the embedded issuer's credentials speak the conformance
