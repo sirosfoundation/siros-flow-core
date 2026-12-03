@@ -230,3 +230,61 @@ async fn a_duplicate_instance_refuses() {
         .unwrap_err();
     assert!(error.message.contains("already exists"));
 }
+
+#[test]
+fn the_config_lifetime_knobs_validate_fail_closed() {
+    // The front door (the engine's checked arithmetic is the backstop):
+    // negative, zero, and absurd lifetimes refuse at parse; an
+    // instance TTL shorter than the presentation arm's refuses; the
+    // shipped example parses.
+    use siros_flow_service::config::Config;
+
+    let base = r#"presentation_ttl_seconds = 300
+instance_ttl_seconds = 600
+retention_after_final_seconds = 3600
+
+[service]
+bind = "127.0.0.1:0"
+[definitions]
+dir = "flows"
+"#;
+    assert!(Config::from_toml_str(base).is_ok());
+
+    for (original, replacement, label) in [
+        (
+            "instance_ttl_seconds = 600",
+            "instance_ttl_seconds = -1",
+            "negative",
+        ),
+        (
+            "instance_ttl_seconds = 600",
+            "instance_ttl_seconds = 0",
+            "zero",
+        ),
+        (
+            "presentation_ttl_seconds = 300",
+            "presentation_ttl_seconds = 9223372036854775807",
+            "absurd",
+        ),
+    ] {
+        let text = base.replace(original, replacement);
+        let error = Config::from_toml_str(&text).unwrap_err();
+        assert_eq!(error.code, "configuration", "{label}: {error}");
+    }
+
+    // The instance TTL must cover the presentation arm.
+    let text = base.replace("instance_ttl_seconds = 600", "instance_ttl_seconds = 60");
+    let error = Config::from_toml_str(&text).unwrap_err();
+    assert!(
+        error.message.contains("presentation_ttl_seconds"),
+        "names the knobs: {error}"
+    );
+
+    // The shipped examples parse (located off the manifest dir — the
+    // test binary's cwd is the package, not the workspace root).
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let example = std::fs::read_to_string(root.join("config.example.toml")).unwrap();
+    Config::from_toml_str(&example).unwrap();
+    let service = std::fs::read_to_string(root.join("examples/service/config.toml")).unwrap();
+    Config::from_toml_str(&service).unwrap();
+}
