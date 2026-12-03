@@ -29,10 +29,9 @@ jobs:
   deny:
     # The cargo-deny policy (deny.toml): licenses, advisories, the
     # no-OpenSSL ban — unenforced is unenforced; this job is the
-    # enforcement.
+    # enforcement. The action is pinned to the commit SHA of its v2 tag
+    # (bb119f76 — the Sonar rule: no floating action tags).
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - uses: EmbarkStudios/cargo-deny-action@v2
-        with:
-          arguments: check
+      - uses: EmbarkStudios/cargo-deny-action@bb119f768ea239e765aeaef5769558d4f21213aa
