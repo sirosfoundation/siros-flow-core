@@ -32,6 +32,11 @@ pub struct Config {
     /// for its response (seconds). Default 300.
     #[serde(default = "default_presentation_ttl")]
     pub presentation_ttl_seconds: i64,
+    /// Flow instance lifetime from start to final (seconds) — the
+    /// sweep expires instances past it (§10). Default 600 (the
+    /// presentation arm's 300 plus the response walk's slack).
+    #[serde(default = "default_instance_ttl")]
+    pub instance_ttl_seconds: i64,
     /// Flow instance retention after expiry (the sweep, §10).
     #[serde(default = "default_retention")]
     pub retention_after_final_seconds: i64,
@@ -212,6 +217,10 @@ pub struct IssuerCfg {
 
 fn default_presentation_ttl() -> i64 {
     300
+}
+
+fn default_instance_ttl() -> i64 {
+    600
 }
 
 fn default_retention() -> i64 {

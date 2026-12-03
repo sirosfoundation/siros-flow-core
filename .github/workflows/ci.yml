@@ -26,3 +26,13 @@ jobs:
         run: cargo clippy --locked --workspace --all-targets -- -D warnings
       - name: Test
         run: cargo test --locked --workspace
+  deny:
+    # The cargo-deny policy (deny.toml): licenses, advisories, the
+    # no-OpenSSL ban — unenforced is unenforced; this job is the
+    # enforcement.
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: EmbarkStudios/cargo-deny-action@v2
+        with:
+          arguments: check

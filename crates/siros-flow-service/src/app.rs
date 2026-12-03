@@ -6,7 +6,6 @@
 //! nothing disabled: the PDP is go-trust's either way.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use url::Url;
@@ -18,36 +17,6 @@ use crate::config::Config;
 use crate::issuer_client::{IssuerClient, IssuerCoreClient};
 use crate::state::FlowServiceState;
 use crate::store::MemoryFlowStore;
-
-/// A status allocator that writes to one configured list (the
-/// deployment's status service): sequential indices with
-/// unpredictable starts (the §9.1 discipline is the service's, not
-/// the client's, when it owns allocation).
-struct SequentialAllocator {
-    list_url: Url,
-    next: AtomicU64,
-}
-
-#[async_trait::async_trait]
-impl siros_issuer_service::status::StatusAllocator for &SequentialAllocator {
-    async fn allocate(
-        &self,
-        _exp: Option<String>,
-    ) -> siros_issuer_core::Result<siros_issuer_core::status_client::StatusRef> {
-        Ok(siros_issuer_core::status_client::StatusRef {
-            list_url: self.list_url.clone(),
-            index: self.next.fetch_add(1, Ordering::SeqCst),
-        })
-    }
-    async fn update(
-        &self,
-        _list_url: &Url,
-        _index: u64,
-        _status: siros_issuer_core::status_client::Status,
-    ) -> siros_issuer_core::Result<()> {
-        Ok(())
-    }
-}
 
 /// Build the whole application from the config: the flow state, the
 /// (optional) embedded issuer, and the merged router.
@@ -104,7 +73,6 @@ pub async fn build(config: &Config) -> Result<App> {
 
     // The request-object signer (the verifier role) + its x5c.
     let (verifier_signer, cert_chain_der) = verifier_signing(config)?;
-    let _ = cert_chain_der.clone();
 
     // The PDP: configured ⇒ go-trust's AuthZEN client; absent ⇒
     // fail-closed (every presentation trust decision refuses).
@@ -207,6 +175,7 @@ pub async fn build(config: &Config) -> Result<App> {
         issuer,
         public_url: public_url.clone(),
         presentation_ttl_seconds: config.presentation_ttl_seconds,
+        instance_ttl_seconds: config.instance_ttl_seconds,
         default_carrier: config
             .service
             .default_carrier

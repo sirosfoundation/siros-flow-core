@@ -20,8 +20,17 @@ COPY --from=build /src/target/release/siros-flow-service /usr/local/bin/
 # deployment's config selects the directory; mounting over it installs
 # another set).
 COPY flows /etc/siros-flow/flows
+# Non-root: the service needs no privileges (plain HTTP behind the
+# upstream TLS terminator; keys arrive as mounted files, read once at
+# startup).
+RUN useradd --system --no-create-home --home /nonexistent siros-flow \
+    && chown -R siros-flow:siros-flow /etc/siros-flow
+USER siros-flow
 EXPOSE 8080
 HEALTHCHECK --interval=5s --timeout=5s --retries=20 --start-period=10s \
     CMD curl -sf http://localhost:8080/healthz || exit 1
 ENTRYPOINT ["siros-flow-service"]
+# The config path is the deployment's mount point: the image ships the
+# definitions (above) and expects the operator to mount a config.toml
+# (see config.example.toml) — nothing is baked in.
 CMD ["/etc/siros-flow/config.toml"]

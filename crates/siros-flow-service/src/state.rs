@@ -39,6 +39,9 @@ pub struct FlowServiceState {
     /// The externally visible base URL (response_uri derivation).
     pub public_url: url::Url,
     pub presentation_ttl_seconds: i64,
+    /// Flow instance lifetime from start to final (config
+    /// `instance_ttl_seconds`): the sweep expires instances past it.
+    pub instance_ttl_seconds: i64,
     /// The carrier a step rides when its definition names none
     /// (§7; config `service.default_carrier`, default `deeplink`).
     pub default_carrier: siros_flow_core::language::Carrier,

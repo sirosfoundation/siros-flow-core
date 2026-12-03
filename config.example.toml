@@ -51,5 +51,8 @@ integrator_key_path = "config/integrator.jwk"
 
 # How long an armed OID4VP request may wait for its response.
 presentation_ttl_seconds = 300
+# Flow instance lifetime from start to final — the sweep expires
+# instances past it (default 600: the arm's 300 plus the walk's slack).
+instance_ttl_seconds = 600
 # Flow instance retention after expiry (the sweep).
 retention_after_final_seconds = 3600
