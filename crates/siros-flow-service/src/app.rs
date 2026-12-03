@@ -481,6 +481,11 @@ async fn build_embedded_issuer(
         // display content and a deployment opts in. The knob only ever
         // ADDS members around the auxiliary-data carrier; it never
         // gates the openings.
+        // Issue #52 (issuer-core's separate metadata signer): None — the
+        // embedded issuer signs its metadata with the attestation key,
+        // exactly as before; a flow deployment whose trust framework
+        // lists the metadata signer apart opts in via its own config.
+        metadata_signer: None,
         emit_credential_metadata_on_response: false,
         // The ARF disclosure policies (issuer-core's gap 3): ABSENT —
         // the embedded issuer's credentials speak the conformance
