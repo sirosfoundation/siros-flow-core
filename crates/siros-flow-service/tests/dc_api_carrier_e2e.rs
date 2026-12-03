@@ -148,7 +148,18 @@ async fn spawn_flow(definitions_dir: &str) -> String {
 
 /// A definitions dir carrying exactly the DC API smoke flow.
 fn write_definitions() -> std::path::PathBuf {
-    let dir = std::env::temp_dir().join(format!("dc-api-flows-{}", std::process::id()));
+    // Unique per call: the two tests here run concurrently in ONE
+    // process (same pid) and a shared dir races — one's `fs::write`
+    // truncates the yaml while the other's `load_definitions` parses
+    // it (the empty file: "the document carries no steps array").
+    // The same discipline as the integrator key writes below and
+    // token_fetch's dir.
+    static DIRS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "dc-api-flows-{}-{}",
+        std::process::id(),
+        DIRS.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+    ));
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(
         dir.join("dc-api-smoke.yaml"),
