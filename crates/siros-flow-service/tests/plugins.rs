@@ -590,3 +590,107 @@ async fn the_budget_refuses_a_chunked_stream_before_eof() {
         "the streaming budget refuses on the crossing chunk: {error}"
     );
 }
+
+#[tokio::test]
+async fn the_budget_refuses_a_multi_chunk_stream_before_it_ends() {
+    // §10.4's other half: unknown-length responses SPLIT ACROSS
+    // CHUNKS — the header check cannot answer (no Content-Length), so
+    // the STREAM cap must: a body of three 100-byte chunks against a
+    // 128-byte budget refuses on the SECOND chunk (200 > 128), before
+    // the stream ends. The refusal is prompt (the stream stalls after
+    // the third chunk, so only the cap can answer) and names the
+    // streaming budget.
+    use futures_util::stream::{iter, pending};
+    use futures_util::StreamExt;
+
+    let chunk_sizes: Vec<usize> = vec![100, 100, 100];
+    let app = axum::Router::new().route(
+        "/drip",
+        axum::routing::post(move || {
+            let chunk_sizes = chunk_sizes.clone();
+            async move {
+                // The three chunks, then a stream that never resolves:
+                // the cap must answer on the crossing chunk, not the
+                // stream's end.
+                let stream = iter(chunk_sizes.into_iter().map(|size| {
+                    Ok::<_, std::io::Error>(axum::body::Bytes::from(vec![b'a'; size]))
+                }))
+                .chain(pending());
+                (
+                    axum::http::StatusCode::OK,
+                    axum::body::Body::from_stream(stream),
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let plugin = HttpJsonPlugin::from_config(&FetchPluginCfg {
+        name: "drip-api".to_owned(),
+        url: format!("http://{addr}/drip"),
+        timeout_ms: 30_000,
+        max_response_bytes: 128,
+        inputs: vec![],
+    })
+    .unwrap();
+    let error = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        plugin.fetch(BTreeMap::new()),
+    )
+    .await
+    .expect("the cap refuses before the stream could ever end")
+    .unwrap_err();
+    assert!(
+        error.message.contains("streams over the configured budget"),
+        "the streaming cap refuses mid-stream: {error}"
+    );
+}
+
+#[tokio::test]
+async fn an_unknown_length_body_at_the_limit_succeeds() {
+    // The boundary the cap must not over-refuse: a chunked,
+    // unknown-length body of EXACTLY the budget parses fine — the cap
+    // is >, not >= (a byte of headroom is not headroom).
+    use futures_util::stream::iter;
+
+    // {"ok":true} = 11 bytes; the budget is 11.
+    let body = axum::body::Bytes::from(r#"{"ok":true}"#.as_bytes().to_vec());
+    let app = axum::Router::new().route(
+        "/exact",
+        axum::routing::post(move || {
+            let body = body.clone();
+            async move {
+                (
+                    axum::http::StatusCode::OK,
+                    axum::body::Body::from_stream(iter(vec![Ok::<_, std::io::Error>(
+                        body.clone(),
+                    )])),
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let plugin = HttpJsonPlugin::from_config(&FetchPluginCfg {
+        name: "exact-api".to_owned(),
+        url: format!("http://{addr}/exact"),
+        timeout_ms: 30_000,
+        max_response_bytes: 11,
+        inputs: vec![],
+    })
+    .unwrap();
+    let fetched = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        plugin.fetch(BTreeMap::new()),
+    )
+    .await
+    .expect("the exact-limit body resolves")
+    .unwrap();
+    assert_eq!(fetched, serde_json::json!({"ok": true}));
+}

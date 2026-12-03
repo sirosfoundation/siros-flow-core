@@ -167,13 +167,21 @@ impl FlowInstance {
                 steps.insert(id.to_owned(), StepState::Pending);
             }
         }
+        // Checked expiry arithmetic: a TTL near i64::MAX must refuse
+        // (panic in debug, wrap in release — a wrapped expiry is
+        // garbage either way), never overflow the record.
+        let expires_at_unix = now.checked_add(ttl_seconds).ok_or_else(|| {
+            crate::Error::configuration(format!(
+                "the instance TTL {ttl_seconds} overflows the expiry arithmetic"
+            ))
+        })?;
         Ok(Self {
             flow: definition.flow.clone(),
             definition_digest: definition.digest(),
             state: transition(FlowState::Created, FlowEvent::Started)?,
             position: FlowPosition { cursor: 0, steps },
             created_at_unix: now,
-            expires_at_unix: now + ttl_seconds,
+            expires_at_unix,
         })
     }
 
