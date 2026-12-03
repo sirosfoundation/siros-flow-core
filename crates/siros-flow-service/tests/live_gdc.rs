@@ -428,3 +428,125 @@ mod issuer_core {
         serde_json::from_value(key.clone()).expect("the issuer's public key")
     }
 }
+
+/// The incident's live regression (issue #11): the EXACT call the
+/// issuance step makes — create_session with the credential spelling
+/// that started the incident — refuses LOUDLY at the embedded issuer,
+/// never falls through to another configuration's credential. The
+/// control (the identical call with the catalog's real vct) succeeds,
+/// proving the refusal was the id and nothing else.
+///
+/// Live-proven 2026-12-03 (the incident's closure): the bad spelling
+/// answers HTTP 404 `unsupported_credential`, the credential named; the
+/// control answers HTTP 201. The full story — no resolver fall-through
+/// anywhere, the login-leg bootstrapped OID misread as the flow's
+/// answer — is issue #11's record.
+#[tokio::test]
+#[ignore = "the live gdc deployment (LIVE_GDC_URL)"]
+async fn the_wrong_credential_spelling_refuses_loudly_live() {
+    let base = base();
+    let client = reqwest::Client::new();
+
+    // The deployment's own integrator identity — the same assertion
+    // the issuance step presents to the embedded backend.
+    let integrator_key_path = std::env::var("LIVE_GDC_INTEGRATOR_KEY").unwrap_or_else(|_| {
+        "/home/leifj/work/siros.org/sirosid-dev/fixtures/rendered/fly-gdc/vc-pki/flow_issuer_ec_private.pem"
+            .to_owned()
+    });
+    let integrator_key = load_pem_jwk(&integrator_key_path);
+    let integrator_assertion = sign_jwt(
+        &integrator_key,
+        "jwt",
+        &json!({
+            "iss": base_str(&base),
+            "sub": base_str(&base),
+            "aud": base_str(&base),
+            "iat": now(),
+            "exp": now() + 300,
+        }),
+        true,
+    );
+
+    // ── THE INCIDENT'S CALL: the bad credential spelling ────────────
+    // The SAME subject as the control below (the full EUCC mandatory
+    // set): the only variable is the credential spelling, so the
+    // refusal is proven to be the id — never the subject, the caller,
+    // or the auth. (The resolver runs before the schema gate: the
+    // 0-match refusal names the credential, not a missing claim.)
+    let eucc_subject = json!({
+        "registration_member_state": "SE",
+        "legal_person_status": "active",
+        "legal_person_name": "Nordic Tech Solutions AB",
+        "issuing_authority_id": "SE:BOLAGSVERKET",
+        "authentic_source_id": "SE:BOLAGSVERKET",
+        "legal_person_id": "SEBOLAG.5591234567",
+        "legal_form_type": "AB",
+        "issuing_authority": "Bolagsverket",
+        "issuance_date": "2026-12-03",
+        "authentic_source_name": "Bolagsverket",
+        "issuing_country": "SE",
+        "legal_representative": "Erik Lindström",
+        "registered_address": "Sveavägen 42, 111 34 Stockholm, Sweden",
+        "registration_date": "2015-06-01",
+        "legal_person_activity": "Computer programming activities"
+    });
+    let response = client
+        .post(format!("{}/api/v1/issuance/sessions", base_str(&base)))
+        .bearer_auth(&integrator_assertion)
+        .json(&json!({
+            "credential": "urn:ewb:eucc:1",
+            "subject": eucc_subject,
+            "ttl_seconds": 300,
+        }))
+        .send()
+        .await
+        .unwrap();
+    let status = response.status();
+    let text = response.text().await.unwrap();
+    assert_eq!(
+        status,
+        reqwest::StatusCode::NOT_FOUND,
+        "the misspelled credential answers the unsupported-credential class: HTTP {status}: {text}"
+    );
+    let reply: Value =
+        serde_json::from_str(&text).unwrap_or_else(|_| panic!("the refusal body: {text}"));
+    assert_eq!(
+        reply["error"], "unsupported_credential",
+        "the stable code, not any 5xx: {text}"
+    );
+    assert!(
+        text.contains("urn:ewb:eucc:1"),
+        "the refusal names the credential: {text}"
+    );
+
+    // ── THE CONTROL: the identical call with the catalog's real vct ──
+    // (only the credential spelling differs) creates a REAL session —
+    // HTTP 201 with a JSON body carrying an offer_uri (the shape
+    // IssuerCoreClient::create_session requires), not merely any 2xx.
+    let response = client
+        .post(format!("{}/api/v1/issuance/sessions", base_str(&base)))
+        .bearer_auth(&integrator_assertion)
+        .json(&json!({
+            "credential": "urn:eudi:eucc:1",
+            "subject": eucc_subject,
+            "ttl_seconds": 300,
+        }))
+        .send()
+        .await
+        .unwrap();
+    let control_status = response.status();
+    let control_text = response.text().await.unwrap();
+    assert_eq!(
+        control_status,
+        reqwest::StatusCode::CREATED,
+        "the control creates the session: HTTP {control_status}: {control_text}"
+    );
+    let control: Value = serde_json::from_str(&control_text)
+        .unwrap_or_else(|_| panic!("the control body is JSON: {control_text}"));
+    let offer_uri = control["offer_uri"]
+        .as_str()
+        .filter(|uri| !uri.is_empty())
+        .unwrap_or_else(|| panic!("the control carries a real offer_uri: {control_text}"));
+    let _ = offer_uri; // the session exists; redeeming it is the round
+                       // trip's job, not the decider's
+}

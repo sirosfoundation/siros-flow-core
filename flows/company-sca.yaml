@@ -21,9 +21,23 @@ steps:
       request:
         - id: pid
           format: dc+sd-jwt
-          meta: { vct_values: ["urn:eudi:pid:1"] }
+          # vct_values matches ANY listed type (DCQL §5.2) — the
+          # registry's PID generations, so a wallet holding any of the
+          # deployed PID types satisfies the query (the single
+          # "urn:eudi:pid:1" spelling refused the arf PIDs the gdc
+          # wallets hold; the fixture e2e never noticed — testutil
+          # does not consult the registry, the gap issue #11's
+          # load-time validation closes).
+          meta:
+            vct_values:
+              ["urn:eudi:pid:arf-1.8:1", "urn:eudi:pid:arf-1.5:1", "urn:eudi:pid:1"]
+          # The claims the binds and the subject derivation consume.
+          # The old [id] path was dead against every registry PID
+          # schema (no PID type carries an `id` claim — ADR 002:
+          # identity is the mandatory `nonce` + wallet-derived
+          # pseudonyms); the fixture e2e passed only because testutil
+          # mints whatever the flow asks for.
           claims:
-            - { path: [id] }
             - { path: [given_name] }
             - { path: [family_name] }
         - id: poa

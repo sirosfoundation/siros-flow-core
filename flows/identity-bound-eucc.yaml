@@ -20,9 +20,26 @@ steps:
       request:
         - id: pid
           format: dc+sd-jwt
-          meta: { vct_values: ["urn:eudi:pid:1"] }
+          # vct_values matches ANY listed type (DCQL §5.2) — the
+          # registry's PID generations, so a wallet holding any of the
+          # deployed PID types satisfies the query. The single
+          # "urn:eudi:pid:1" spelling refused the arf-1.8/arf-1.5 PIDs
+          # the gdc wallets actually hold (live-drilled 2026-12-03:
+          # "credential vct is not in vct_values") — the same list the
+          # ehic flow carries.
+          meta:
+            vct_values:
+              ["urn:eudi:pid:arf-1.8:1", "urn:eudi:pid:arf-1.5:1", "urn:eudi:pid:1"]
+          # The claims the caller's rule evaluates over: the demo
+          # session's rule names the identity attributes. The old
+          # [id] path was dead against every registry PID schema —
+          # no PID type carries an `id` claim (ADR 002: identity is
+          # the mandatory `nonce` + wallet-derived pseudonyms; the
+          # live drill refused the presentation on it: "requested
+          # claim id was not disclosed"), and the catalog's claim
+          # filter drops unknown keys silently, so no conformant
+          # wallet could ever satisfy the old query.
           claims:
-            - { path: [id] }
             - { path: [given_name] }
             - { path: [family_name] }
       require: [pid]
@@ -37,20 +54,23 @@ steps:
 
   - issuance:
       id: issue-eucc
-      # The catalog's configuration id, not a vct-shaped urn: the
-      # issue step resolves THIS against the issuer's catalog (the
-      # IssuanceStep contract: "the credential configuration id to
-      # issue, catalog-resolved by issuer-core at runtime"). Found
-      # live requesting the EUCC on the GDC deployment (2026-12-03):
-      # "urn:ewb:eucc:1" matches no configuration id (the catalog's
-      # eucc config is `eucc`, vct urn:eudi:eucc:1) and no
-      # configuration's vct either - the runtime resolution fell
-      # through to the ebw_oid configuration and issued a THIRD
-      # EBW-OID where the EUCC was requested. The wallet stored it,
-      # rendered it as an EBW-OID card, and the user - seeing no EUCC
-      # - re-requested, whose retry met the verifier's 404. The id is
-      # the catalog's own: `eucc`.
-      credential: "eucc"
+      # The EMBEDDED catalog's identifier — the vct. The issuer-core
+      # resolve() surface is identifier (the vct for dc+sd-jwt, the
+      # doctype for mso_mdoc) OR schema_id, and the schema_ids are
+      # registry UUIDs; a bare configuration key resolves nothing
+      # there. This spelling is LIVE-PROVEN on gdc (2026-12-03, issue
+      # #11's decider): the session-create with the incident's
+      # "urn:ewb:eucc:1" refused loudly (HTTP 404,
+      # unsupported_credential, the credential named) while the same
+      # call with "urn:eudi:eucc:1" created the session (HTTP 201).
+      # The earlier "eucc" spelling named the vc platform's
+      # values-base stanza key — a catalog flow-core's client cannot
+      # reach at all (the vc apigw serves issuance/prepare, not the
+      # SIROS session API). The incident's full story — the loud
+      # refusal, the login-leg bootstrapped OID misread as the
+      # answer, no resolver fall-through anywhere — is the record in
+      # issue #11.
+      credential: "urn:eudi:eucc:1"
       subject:
         # The EUCC's subject is the SESSION's own data (the caller
         # authenticated the user): the presentation is the gate, not
