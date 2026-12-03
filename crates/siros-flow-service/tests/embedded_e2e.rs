@@ -1022,6 +1022,12 @@ jwk_path = "{issuer_key_path}"
         1,
         "the control's start persisted exactly its one record"
     );
+    assert_eq!(
+        recording.handles().await.len(),
+        1,
+        "the control's armed handle was OBSERVED through the update path — the emptiness \
+         assertion above was the guarantee, not a vacuous pass"
+    );
     let record = state.store.get(&awaiting.flow_instance).await.unwrap();
     assert!(
         record.unwrap().armed.is_some(),
@@ -1065,6 +1071,12 @@ impl siros_flow_service::FlowStore for RecordingStore {
         sealed_context: Vec<u8>,
         events: Vec<siros_flow_service::store::RecordedEvent>,
     ) -> siros_flow_core::Result<siros_flow_service::FlowRecord> {
+        // The driver attaches armed handles through UPDATE (insert
+        // starts `armed: None`), so the handle observation lives here
+        // too — the wrapper sees every persist path.
+        if let Some(armed) = &armed {
+            self.handles.lock().await.push(armed.handle.clone());
+        }
         self.inner
             .update(
                 flow_instance,
