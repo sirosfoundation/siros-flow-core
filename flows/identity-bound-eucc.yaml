@@ -37,7 +37,20 @@ steps:
 
   - issuance:
       id: issue-eucc
-      credential: "urn:ewb:eucc:1"
+      # The catalog's configuration id, not a vct-shaped urn: the
+      # issue step resolves THIS against the issuer's catalog (the
+      # IssuanceStep contract: "the credential configuration id to
+      # issue, catalog-resolved by issuer-core at runtime"). Found
+      # live requesting the EUCC on the GDC deployment (2026-12-03):
+      # "urn:ewb:eucc:1" matches no configuration id (the catalog's
+      # eucc config is `eucc`, vct urn:eudi:eucc:1) and no
+      # configuration's vct either - the runtime resolution fell
+      # through to the ebw_oid configuration and issued a THIRD
+      # EBW-OID where the EUCC was requested. The wallet stored it,
+      # rendered it as an EBW-OID card, and the user - seeing no EUCC
+      # - re-requested, whose retry met the verifier's 404. The id is
+      # the catalog's own: `eucc`.
+      credential: "eucc"
       subject:
         # The EUCC's subject is the SESSION's own data (the caller
         # authenticated the user): the presentation is the gate, not
