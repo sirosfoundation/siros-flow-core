@@ -214,6 +214,7 @@ async fn spawn_issuer(
         refresh_token: None,
         response_encryption_required,
         emit_credential_metadata_on_response: false,
+        metadata_signer: None,
         disclosure_policies: Default::default(),
         clients: Arc::new(flow_integrator_registry(integrator_public)),
         scopes: HashMap::new(),
