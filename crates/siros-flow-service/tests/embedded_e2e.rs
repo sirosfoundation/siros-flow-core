@@ -8,6 +8,7 @@
 //! origin, exactly as the Fly deployment serves it.
 
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 use siros_flow_service::app::build;
@@ -956,10 +957,35 @@ jwk_path = "{issuer_key_path}"
     ))
     .unwrap();
     let app = build(&config).await.unwrap();
-    let state = &app.state;
+    // Take unique ownership of the state (the router is dropped — no
+    // HTTP surface is needed; `start_flow` speaks `&FlowServiceState`
+    // directly) and swap the store for the recording wrapper, so the
+    // rejected-start guarantee is observed, not merely the refusal's
+    // wording.
+    let siros_flow_service::app::App {
+        router,
+        state: app_state,
+        embedded_issuer: _,
+    } = app;
+    drop(router);
+    let recording = RecordingStore::wrap(
+        Arc::clone(&app_state.store) as Arc<dyn siros_flow_service::FlowStore>
+    );
+    let mut state = app_state;
+    let state = {
+        let unique = Arc::get_mut(&mut state)
+            .expect("the app's state Arc is unique once the router is dropped");
+        unique.store = Arc::clone(&recording) as Arc<dyn siros_flow_service::FlowStore>;
+        state
+    };
+    let state = &*state;
 
     // THE REFUSAL: the unissuable flow's start names the flow, the
-    // step, and the credential — and never arms a presentation.
+    // step, and the credential — and persists NOTHING (§6.3's central
+    // guarantee: no wallet interaction, so no record, no armed
+    // handle). The recording store (wired above) proves it: a
+    // regression that persisted an armed record before returning the
+    // same error would fail this, not merely the refusal's wording.
     let unissuable = state.definitions.get("unissuable-fixture").unwrap();
     let error = siros_flow_service::driver::start_flow(state, unissuable, json!({}), 600)
         .await
@@ -970,9 +996,18 @@ jwk_path = "{issuer_key_path}"
             && error.message.contains("issue-unissuable"),
         "the refusal names the credential and the step: {error}"
     );
+    assert!(
+        recording.inserts().await.is_empty(),
+        "the rejected start persisted NOTHING — the refusal precedes the record"
+    );
+    assert!(
+        recording.handles().await.is_empty(),
+        "no request handle exists — nothing armed, no QR to scan"
+    );
 
     // THE CONTROL: the issuable flow starts and parks on its
-    // presentation against the same catalog.
+    // presentation against the same catalog — its record persists and
+    // arms, proving the recording store sees what a real start does.
     let issuable = state.definitions.get("issuable-fixture").unwrap();
     let awaiting = siros_flow_service::driver::start_flow(state, issuable, json!({}), 600)
         .await
@@ -982,9 +1017,108 @@ jwk_path = "{issuer_key_path}"
         "the control armed its presentation (the request object): {}",
         awaiting.jar
     );
+    assert_eq!(
+        recording.inserts().await.len(),
+        1,
+        "the control's start persisted exactly its one record"
+    );
     let record = state.store.get(&awaiting.flow_instance).await.unwrap();
     assert!(
         record.unwrap().armed.is_some(),
         "the control parked on its presentation — the refusal above was the validation, not the walk"
     );
+}
+
+// ─── The recording store (the §6.3 guarantee's oracle) ─────────────────────
+
+/// A `FlowStore` wrapper that records every insert (and every armed
+/// handle) so a test can assert what a start path persisted — the
+/// rejected-start guarantee needs more than the refusal's wording: it
+/// needs the absence of a record.
+struct RecordingStore {
+    inner: Arc<dyn siros_flow_service::FlowStore>,
+    inserts: Arc<tokio::sync::Mutex<Vec<String>>>,
+    handles: Arc<tokio::sync::Mutex<Vec<String>>>,
+}
+
+#[async_trait::async_trait]
+impl siros_flow_service::FlowStore for RecordingStore {
+    async fn insert(&self, record: siros_flow_service::FlowRecord) -> siros_flow_core::Result<()> {
+        self.inserts.lock().await.push(record.instance_id.clone());
+        if let Some(armed) = &record.armed {
+            self.handles.lock().await.push(armed.handle.clone());
+        }
+        self.inner.insert(record).await
+    }
+    async fn get(
+        &self,
+        flow_instance: &str,
+    ) -> siros_flow_core::Result<Option<siros_flow_service::FlowRecord>> {
+        self.inner.get(flow_instance).await
+    }
+    async fn update(
+        &self,
+        flow_instance: &str,
+        expected_version: u64,
+        instance: siros_flow_core::engine::FlowInstance,
+        armed: Option<siros_flow_service::ArmedStep>,
+        sealed_context: Vec<u8>,
+        events: Vec<siros_flow_service::store::RecordedEvent>,
+    ) -> siros_flow_core::Result<siros_flow_service::FlowRecord> {
+        self.inner
+            .update(
+                flow_instance,
+                expected_version,
+                instance,
+                armed,
+                sealed_context,
+                events,
+            )
+            .await
+    }
+    async fn find_by_handle(
+        &self,
+        handle: &str,
+    ) -> siros_flow_core::Result<Option<siros_flow_service::FlowRecord>> {
+        self.inner.find_by_handle(handle).await
+    }
+    async fn take_by_handle(
+        &self,
+        handle: &str,
+    ) -> siros_flow_core::Result<Option<siros_flow_service::FlowRecord>> {
+        self.inner.take_by_handle(handle).await
+    }
+    async fn peek_request_object(&self, handle: &str) -> siros_flow_core::Result<Option<String>> {
+        self.inner.peek_request_object(handle).await
+    }
+    async fn sweep(
+        &self,
+        now_unix: i64,
+        retention_after_final_secs: i64,
+    ) -> siros_flow_core::Result<()> {
+        self.inner.sweep(now_unix, retention_after_final_secs).await
+    }
+}
+
+impl RecordingStore {
+    /// Wrap the real store, observing every insert. The app is built
+    /// normally; the test then takes unique ownership of its state
+    /// (dropping the router first — no HTTP surface is needed for a
+    /// `start_flow` call) and swaps the store field for the wrapper,
+    /// so the driver's every persist is observed.
+    fn wrap(inner: Arc<dyn siros_flow_service::FlowStore>) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            inserts: Arc::new(tokio::sync::Mutex::new(Vec::new())),
+            handles: Arc::new(tokio::sync::Mutex::new(Vec::new())),
+        })
+    }
+
+    async fn inserts(&self) -> Vec<String> {
+        self.inserts.lock().await.clone()
+    }
+
+    async fn handles(&self) -> Vec<String> {
+        self.handles.lock().await.clone()
+    }
 }
