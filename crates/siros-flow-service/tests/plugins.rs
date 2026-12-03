@@ -531,3 +531,62 @@ fn every_shipped_flow_validates_against_the_shipped_plugin_names() {
         }
     }
 }
+
+#[tokio::test]
+async fn the_budget_refuses_a_chunked_stream_before_eof() {
+    // The review's F4 regression test (§10.4): a CHUNKED response with
+    // no Content-Length streams past the budget and then STALLS — the
+    // refusal must arrive on the crossing chunk, before any EOF or
+    // timeout. The old buffered implementation read the whole body
+    // first, so it hung on this endpoint; this test pins the
+    // streaming-budget behavior the design demands.
+    use futures_util::stream::{once, pending};
+    use futures_util::StreamExt;
+
+    // One chunk over the budget, then a stream that never resolves.
+    // The handler constructs the stream per call (axum wants a Clone
+    // closure; the stream itself isn't Clone — the bytes are).
+    let over_budget = axum::body::Bytes::from(vec![b'x'; 512]);
+    let app = axum::Router::new().route(
+        "/stall",
+        axum::routing::post(move || {
+            let stream =
+                once(async move { Ok::<_, std::io::Error>(over_budget.clone()) }).chain(pending());
+            async move {
+                (
+                    axum::http::StatusCode::OK,
+                    axum::body::Body::from_stream(stream),
+                )
+            }
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move {
+        axum::serve(listener, app).await.unwrap();
+    });
+    let plugin = HttpJsonPlugin::from_config(&FetchPluginCfg {
+        name: "stall-api".to_owned(),
+        url: format!("http://{addr}/stall"),
+        // Generous: the refusal must not need the transport timeout.
+        timeout_ms: 30_000,
+        max_response_bytes: 128,
+        inputs: vec![],
+    })
+    .unwrap();
+
+    // The refusal is prompt — a stalled stream never reaches EOF, so
+    // only the crossing chunk can answer — and it names the STREAMING
+    // budget, never a transport/timeout error.
+    let error = tokio::time::timeout(
+        std::time::Duration::from_secs(10),
+        plugin.fetch(BTreeMap::new()),
+    )
+    .await
+    .expect("the refusal arrives without waiting for EOF")
+    .unwrap_err();
+    assert!(
+        error.message.contains("streams over the configured budget"),
+        "the streaming budget refuses on the crossing chunk: {error}"
+    );
+}
