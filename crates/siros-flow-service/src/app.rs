@@ -87,9 +87,13 @@ pub async fn build(config: &Config) -> Result<App> {
     };
 
     // The embedded issuer (the additional trusted issuer), when
-    // configured — its OID4VCI routes merge with the flow API.
+    // configured — its OID4VCI routes merge with the flow API. Its
+    // loaded catalog also becomes the START-time validation surface
+    // (issue #11): the flows' issuance credentials resolve against
+    // the same catalog the issuance steps will drive.
     let mut issuer_router: Option<axum::Router> = None;
     let mut embedded_issuer_identifier = None;
+    let mut embedded_catalog: Option<std::sync::Arc<siros_verifier_core::ts11::Catalog>> = None;
     if let Some(embedded) = &config.embedded {
         let identifier = siros_issuer_core::oid4vci::issuer_identifier(
             &Url::parse(&embedded.issuer.issuer.url)
@@ -109,6 +113,18 @@ pub async fn build(config: &Config) -> Result<App> {
         }
         let (router, issuer_state, local_list) =
             build_embedded_issuer(&embedded.issuer, &pdp, config, &status_mode).await?;
+        // The catalog snapshot for the start-time validation (the
+        // refresh task may swap the issuer's live copy; the validation
+        // surface rides the snapshot the deployment booted with — a
+        // refreshed catalog's additions appear after restart, its
+        // removals refuse at the issuance step's runtime backstop).
+        embedded_catalog = Some(
+            issuer_state
+                .catalog
+                .read()
+                .expect("the embedded catalog lock")
+                .clone(),
+        );
         // The local status list serves on the merged router (the
         // wallet's GET /lists/{id}).
         let mut merged = router;
@@ -184,6 +200,7 @@ pub async fn build(config: &Config) -> Result<App> {
         bind_registry,
         token_registry,
         fetch_registry,
+        embedded_catalog,
     });
 
     // The embedded merge: the issuer's own /healthz serves the

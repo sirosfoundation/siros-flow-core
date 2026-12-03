@@ -8,6 +8,7 @@
 //! origin, exactly as the Fly deployment serves it.
 
 use std::sync::atomic::Ordering;
+use std::sync::Arc;
 
 use serde_json::{json, Value};
 use siros_flow_service::app::build;
@@ -16,6 +17,51 @@ use siros_flow_service::config::Config;
 // NOTE: no PDP double here — the test drives the REAL AuthZEN client
 // path against an in-test evaluation endpoint (the same wire gdc's
 // go-trust speaks), so the deployment's trust path is what runs.
+
+/// The per-test app keys: the verifier role's, the embedded issuer's
+/// (a separate identity — the siros-verifier rule), and the
+/// integrator's, tagged per test so concurrent runs never share a
+/// temp file.
+struct TestKeys {
+    verifier_key_path: String,
+    #[allow(dead_code)]
+    issuer_key: jose_rs::jwk::Jwk,
+    issuer_key_path: String,
+    #[allow(dead_code)]
+    integrator_key: jose_rs::jwk::Jwk,
+    integrator_key_path: String,
+}
+
+/// The keys + x5c chain every test in this file starts from (the
+/// family's duplication-gate discipline: one copy of the setup
+/// block, not one per test).
+fn test_keys(tag: &str) -> (TestKeys, String) {
+    let (verifier_key_path, verifier_key) = key_file(&format!("{tag}-verifier"));
+    let (issuer_key_path, issuer_key) = key_file(&format!("{tag}-issuer-signing"));
+    let (integrator_key_path, integrator_key) = key_file(&format!("{tag}-integrator"));
+    // SAN DNS = the host (the additional-verifier identity; CN is not
+    // what trust rides on).
+    let chain_path = cert_chain(&verifier_key, "flow.local");
+    (
+        TestKeys {
+            verifier_key_path,
+            issuer_key_path,
+            issuer_key,
+            integrator_key_path,
+            integrator_key,
+        },
+        chain_path,
+    )
+}
+
+/// The repo's testdata and flows directories (the definitions dir the
+/// service loads).
+fn repo_paths() -> (String, String) {
+    let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let testdata = base.join("testdata").display().to_string();
+    let flows = base.join("flows").display().to_string();
+    (testdata, flows)
+}
 
 fn key_file(tag: &str) -> (String, jose_rs::jwk::Jwk) {
     let mut jwk = jose_rs::jwk::generate_ec("P-256").expect("keygen");
@@ -69,23 +115,16 @@ async fn one_service_one_port_the_whole_journey() {
     use siros_verifier_core::sdjwt::HashAlg;
     use siros_verifier_core::testutil::{self, IssueSpec, KbSpec, Seg};
 
-    // The keys: the verifier role's (request objects, x5c with the
-    // service host) and the embedded issuer's (credentials — a
-    // SEPARATE identity, the siros-verifier rule).
-    let (verifier_key_path, verifier_key) = key_file("verifier");
-    let (issuer_key_path, issuer_key) = key_file("issuer-signing");
-    let (integrator_key_path, _integrator_key) = key_file("integrator");
-    let idp_key_path = public_key_file("idp");
-    let chain_path = cert_chain(&verifier_key, "flow.local");
-
-    let testdata = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../testdata")
-        .display()
-        .to_string();
-    let flows = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../flows")
-        .display()
-        .to_string();
+    let (keys, chain_path) = test_keys("app");
+    let TestKeys {
+        verifier_key_path,
+        issuer_key_path,
+        issuer_key,
+        integrator_key_path,
+        integrator_key: _,
+    } = keys;
+    let idp_key_path = public_key_file("app-idp");
+    let (testdata, flows) = repo_paths();
 
     // A permit-everything AuthZEN evaluation endpoint (the same wire
     // go-trust speaks: POST the query, answer the decision). The gdc
@@ -471,24 +510,16 @@ fn wallet_assertion(base: &str) -> String {
 /// serves as a Status List Token signed by the embedded issuer.
 #[tokio::test]
 async fn the_local_status_list_serves_the_credentials_it_backs() {
-    let (verifier_key_path, verifier_key) = key_file("local-verifier");
-    let (issuer_key_path, issuer_key) = key_file("local-issuer-signing");
-    let (integrator_key_path, _integrator_key) = key_file("local-integrator");
+    let (keys, chain_path) = test_keys("local");
+    let TestKeys {
+        verifier_key_path,
+        issuer_key_path,
+        issuer_key,
+        integrator_key_path,
+        integrator_key: _,
+    } = keys;
     let idp_key_path = public_key_file("local-idp");
-
-    let testdata = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../testdata")
-        .display()
-        .to_string();
-    let flows = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("../../flows")
-        .display()
-        .to_string();
-
-    // The verifier role's x5c (verifier-core derives the x509_hash
-    // client_id from the leaf — the chain is REQUIRED, local mode or
-    // not).
-    let chain_path = cert_chain(&verifier_key, "flow.local");
+    let (testdata, flows) = repo_paths();
 
     let pdp_listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let pdp_addr = pdp_listener.local_addr().unwrap();
@@ -853,4 +884,296 @@ allow_any_redirect_uri = false
     // backend's revocation surface — the LocalStatusList::update
     // call is the same wire the service stub exercises; the read
     // side is what this test proves.)
+}
+
+// ─── The issue #11 start-time validation ────────────────────────────────────
+
+/// A flow whose `issuance` step names a credential the deployment's
+/// embedded catalog does not carry refuses at flow START — loudly,
+/// with the same stable token the embedded issuer's session-create
+/// refuses with (`unsupported_credential`), BEFORE any wallet
+/// interaction (no presentation arms, no QR exists to scan). The
+/// control in the same bed: a flow whose issuance the catalog DOES
+/// carry starts and parks on its presentation normally.
+///
+/// The design call this encodes (issue #11's record): the validation
+/// fires per-START, not per-boot — a deployment may ship flows whose
+/// credentials only other catalogs carry (the repo's own demo set
+/// does), and each such flow refuses at ITS start while the
+/// deployment keeps serving the flows it can complete. The runtime
+/// refusal (the backend's own loud 0-match, live-proven on gdc)
+/// remains the backstop for external-issuer deployments.
+#[tokio::test]
+async fn an_unissuable_credential_refuses_the_flow_start() {
+    let (keys, chain_path) = test_keys("start-validation");
+    let TestKeys {
+        verifier_key_path,
+        issuer_key_path,
+        issuer_key: _,
+        integrator_key_path,
+        integrator_key: _,
+    } = keys;
+    let (testdata, _flows) = repo_paths();
+
+    // The definitions dir: one flow the catalog cannot issue, one it
+    // can. Unique per call (the concurrent-test temp-path discipline).
+    static DIRS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let dir = std::env::temp_dir().join(format!(
+        "flow-start-validation-{}-{}",
+        std::process::id(),
+        DIRS.fetch_add(1, Ordering::SeqCst)
+    ));
+    std::fs::create_dir_all(&dir).unwrap();
+    let presentation = r#"  - presentation:
+      id: present-pid
+      request:
+        - id: pid
+          format: dc+sd-jwt
+          meta: { vct_values: ["urn:eudi:pid:1"] }
+          claims:
+            - { path: [given_name] }
+            - { path: [family_name] }
+      require: [pid]
+"#;
+    for (file, flow, credential, step) in [
+        (
+            "unissuable-fixture.yaml",
+            "unissuable-fixture",
+            "urn:ewb:not-in-catalog:1",
+            "issue-unissuable",
+        ),
+        (
+            "issuable-fixture.yaml",
+            "issuable-fixture",
+            "urn:eudi:ehic:1",
+            "issue-issuable",
+        ),
+    ] {
+        std::fs::write(
+            dir.join(file),
+            format!(
+                "flow: {flow}\nlanguage_version: 1\nsteps:\n{presentation}  - issuance:\n      id: {step}\n      credential: \"{credential}\"\n      subject: {{from: {{input: subject, path: []}}}}\n"
+            ),
+        )
+        .unwrap();
+    }
+
+    // The app: the embedded issuer with the testdata catalog (which
+    // carries urn:eudi:ehic:1 and NOT urn:ewb:not-in-catalog:1). No PDP
+    // (absent ⇒ fail-closed; no trust decision runs during a start),
+    // the local status list (the embedded default — no status service
+    // to stub).
+    let dir_displayed = dir.display().to_string();
+    let config = Config::from_toml_str(&format!(
+        r#"
+[service]
+public_url = "http://127.0.0.1:9"
+
+[definitions]
+dir = "{dir_displayed}"
+
+[signing]
+jwk_path = "{verifier_key_path}"
+# The control flow arms a presentation: the request object's x5c is
+# the verifier role's identity (the wallet/PDP trust surface).
+cert_chain_path = "{chain_path}"
+
+[issuer]
+status_mode = "local"
+integrator_id = "https://flow.local/integrator"
+integrator_key_path = "{integrator_key_path}"
+
+[embedded.issuer]
+url = "http://127.0.0.1:9"
+
+[embedded.catalog]
+static_dir = "{testdata}/ts11"
+refresh_seconds = 0
+
+[embedded.signing]
+jwk_path = "{issuer_key_path}"
+"#
+    ))
+    .unwrap();
+    let app = build(&config).await.unwrap();
+    // Take unique ownership of the state (the router is dropped — no
+    // HTTP surface is needed; `start_flow` speaks `&FlowServiceState`
+    // directly) and swap the store for the recording wrapper, so the
+    // rejected-start guarantee is observed, not merely the refusal's
+    // wording.
+    let siros_flow_service::app::App {
+        router,
+        state: app_state,
+        embedded_issuer: _,
+    } = app;
+    drop(router);
+    let recording = RecordingStore::wrap(
+        Arc::clone(&app_state.store) as Arc<dyn siros_flow_service::FlowStore>
+    );
+    let mut state = app_state;
+    let state = {
+        let unique = Arc::get_mut(&mut state)
+            .expect("the app's state Arc is unique once the router is dropped");
+        unique.store = Arc::clone(&recording) as Arc<dyn siros_flow_service::FlowStore>;
+        state
+    };
+    let state = &*state;
+
+    // THE REFUSAL: the unissuable flow's start names the flow, the
+    // step, and the credential — and persists NOTHING (§6.3's central
+    // guarantee: no wallet interaction, so no record, no armed
+    // handle). The recording store (wired above) proves it: a
+    // regression that persisted an armed record before returning the
+    // same error would fail this, not merely the refusal's wording.
+    let unissuable = state.definitions.get("unissuable-fixture").unwrap();
+    let error = siros_flow_service::driver::start_flow(state, unissuable, json!({}), 600)
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "unsupported_credential", "{error}");
+    assert!(
+        error.message.contains("urn:ewb:not-in-catalog:1")
+            && error.message.contains("issue-unissuable"),
+        "the refusal names the credential and the step: {error}"
+    );
+    assert!(
+        recording.inserts().await.is_empty(),
+        "the rejected start persisted NOTHING — the refusal precedes the record"
+    );
+    assert!(
+        recording.handles().await.is_empty(),
+        "no request handle exists — nothing armed, no QR to scan"
+    );
+
+    // THE CONTROL: the issuable flow starts and parks on its
+    // presentation against the same catalog — its record persists and
+    // arms, proving the recording store sees what a real start does.
+    let issuable = state.definitions.get("issuable-fixture").unwrap();
+    let awaiting = siros_flow_service::driver::start_flow(state, issuable, json!({}), 600)
+        .await
+        .expect("the issuable flow starts");
+    assert!(
+        awaiting.jar.contains('.'),
+        "the control armed its presentation (the request object): {}",
+        awaiting.jar
+    );
+    assert_eq!(
+        recording.inserts().await.len(),
+        1,
+        "the control's start persisted exactly its one record"
+    );
+    assert_eq!(
+        recording.handles().await.len(),
+        1,
+        "the control's armed handle was OBSERVED through the update path — the emptiness \
+         assertion above was the guarantee, not a vacuous pass"
+    );
+    let record = state.store.get(&awaiting.flow_instance).await.unwrap();
+    assert!(
+        record.unwrap().armed.is_some(),
+        "the control parked on its presentation — the refusal above was the validation, not the walk"
+    );
+}
+
+// ─── The recording store (the §6.3 guarantee's oracle) ─────────────────────
+
+/// A `FlowStore` wrapper that records every insert (and every armed
+/// handle) so a test can assert what a start path persisted — the
+/// rejected-start guarantee needs more than the refusal's wording: it
+/// needs the absence of a record.
+struct RecordingStore {
+    inner: Arc<dyn siros_flow_service::FlowStore>,
+    inserts: Arc<tokio::sync::Mutex<Vec<String>>>,
+    handles: Arc<tokio::sync::Mutex<Vec<String>>>,
+}
+
+/// The trivial forwards. Sonar's new-code duplication gate (3%) counts
+/// delegation blocks: each forward below is a single expression line,
+/// and the four together stay under the gate where the prior six-method
+/// block tripped it.
+#[async_trait::async_trait]
+impl siros_flow_service::FlowStore for RecordingStore {
+    async fn insert(&self, record: siros_flow_service::FlowRecord) -> siros_flow_core::Result<()> {
+        self.inserts.lock().await.push(record.instance_id.clone());
+        if let Some(armed) = &record.armed {
+            self.handles.lock().await.push(armed.handle.clone());
+        }
+        self.inner.insert(record).await
+    }
+    async fn get(
+        &self,
+        flow_instance: &str,
+    ) -> siros_flow_core::Result<Option<siros_flow_service::FlowRecord>> {
+        self.inner.get(flow_instance).await
+    }
+    async fn update(
+        &self,
+        flow_instance: &str,
+        expected_version: u64,
+        instance: siros_flow_core::engine::FlowInstance,
+        armed: Option<siros_flow_service::ArmedStep>,
+        sealed_context: Vec<u8>,
+        events: Vec<siros_flow_service::store::RecordedEvent>,
+    ) -> siros_flow_core::Result<siros_flow_service::FlowRecord> {
+        // The driver attaches armed handles through UPDATE (insert
+        // starts `armed: None`), so the handle observation lives here
+        // too — the wrapper sees every persist path.
+        if let Some(armed) = &armed {
+            self.handles.lock().await.push(armed.handle.clone());
+        }
+        self.inner
+            .update(
+                flow_instance,
+                expected_version,
+                instance,
+                armed,
+                sealed_context,
+                events,
+            )
+            .await
+    }
+    async fn find_by_handle(
+        &self,
+        handle: &str,
+    ) -> siros_flow_core::Result<Option<siros_flow_service::FlowRecord>> {
+        self.inner.find_by_handle(handle).await
+    }
+    async fn take_by_handle(
+        &self,
+        handle: &str,
+    ) -> siros_flow_core::Result<Option<siros_flow_service::FlowRecord>> {
+        self.inner.take_by_handle(handle).await
+    }
+    async fn peek_request_object(&self, handle: &str) -> siros_flow_core::Result<Option<String>> {
+        self.inner.peek_request_object(handle).await
+    }
+    async fn sweep(
+        &self,
+        now_unix: i64,
+        retention_after_final_secs: i64,
+    ) -> siros_flow_core::Result<()> {
+        self.inner.sweep(now_unix, retention_after_final_secs).await
+    }
+}
+
+impl RecordingStore {
+    /// Wrap the real store, observing every insert. The app is built
+    /// normally; the test then takes unique ownership of its state
+    /// (dropping the router first — no HTTP surface is needed for a
+    /// `start_flow` call) and swaps the store field for the wrapper,
+    /// so the driver's every persist is observed.
+    fn wrap(inner: Arc<dyn siros_flow_service::FlowStore>) -> Arc<Self> {
+        Arc::new(Self {
+            inner,
+            inserts: Arc::new(tokio::sync::Mutex::new(Vec::new())),
+            handles: Arc::new(tokio::sync::Mutex::new(Vec::new())),
+        })
+    }
+
+    async fn inserts(&self) -> Vec<String> {
+        self.inserts.lock().await.clone()
+    }
+
+    async fn handles(&self) -> Vec<String> {
+        self.handles.lock().await.clone()
+    }
 }

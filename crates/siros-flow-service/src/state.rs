@@ -57,6 +57,14 @@ pub struct FlowServiceState {
     /// `fetch` steps may reference, each declaring its input
     /// surface (§6.5).
     pub fetch_registry: crate::plugins::FetchRegistry,
+    /// The embedded issuer's loaded catalog, when the deployment
+    /// embeds one — the START-time validation surface (issue #11):
+    /// a flow whose `issuance` steps name credentials the catalog
+    /// does not carry refuses at its start, loudly, before any
+    /// wallet interaction. Absent (external-issuer deployments) ⇒
+    /// the runtime refusal is the backstop (the backend's own loud
+    /// `unsupported_credential` — live-proven on gdc, issue #11).
+    pub embedded_catalog: Option<std::sync::Arc<siros_verifier_core::ts11::Catalog>>,
 }
 
 impl FlowServiceState {

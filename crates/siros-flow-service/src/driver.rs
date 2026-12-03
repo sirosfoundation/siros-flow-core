@@ -71,6 +71,33 @@ pub async fn start_flow(
     inputs: Value,
     ttl_seconds: i64,
 ) -> Result<AwaitingPresentation> {
+    // The issue #11 validation: a flow whose issuance steps name
+    // credentials the deployment's embedded catalog does not carry
+    // refuses HERE — loudly, at the start, before any wallet
+    // interaction (the QR is never armed). The same stable token the
+    // embedded issuer's session-create refuses with, so the refusal
+    // reads identically at the start and at the step. External-issuer
+    // deployments have no local catalog: the backend's own loud
+    // refusal is the backstop (live-proven on gdc, issue #11's
+    // decider).
+    if let Some(catalog) = &state.embedded_catalog {
+        for step in &definition.steps {
+            if let Step::Issuance(issuance) = step {
+                if let Err(error) =
+                    siros_issuer_core::catalog::resolve(catalog, &issuance.credential)
+                {
+                    return Err(Error::new(
+                        siros_flow_core::error::code::UNSUPPORTED_CREDENTIAL,
+                        format!(
+                            "the flow {:?} issues {:?} at step {:?} — the deployment's embedded \
+                             catalog does not carry it: {}",
+                            definition.flow, issuance.credential, issuance.id, error.message
+                        ),
+                    ));
+                }
+            }
+        }
+    }
     let now = crate::status::now_unix();
     let instance = FlowInstance::start(definition, now, ttl_seconds)?;
     let flow_instance = format!(

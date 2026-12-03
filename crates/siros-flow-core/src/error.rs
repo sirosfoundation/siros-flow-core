@@ -37,6 +37,13 @@ pub mod code {
     /// has no trust fallback).
     pub const PDP_DENIED: &str = "pdp_denied";
     pub const PDP_UNAVAILABLE: &str = "pdp_unavailable";
+    /// A flow's `issuance` step names a credential the deployment's
+    /// catalog does not carry — refused at flow START (before any
+    /// wallet interaction), the same stable token issuer-core's
+    /// session-create refuses with (issue #11: the wrong-issuance
+    /// incident's load-time validation; the start is the honest
+    /// place — the deployment serves the flows it can complete).
+    pub const UNSUPPORTED_CREDENTIAL: &str = "unsupported_credential";
     /// Not in this engine version yet (a construct the language
     /// accepts and the engine has not grown — e.g. `map:`), stated at
     /// load, never a silent no-op.

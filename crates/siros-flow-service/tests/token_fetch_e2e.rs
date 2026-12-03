@@ -353,6 +353,10 @@ async fn spawn_flow(
         bind_registry,
         token_registry,
         fetch_registry,
+        // No embedded issuer in this harness (an external backend): the
+        // start-time catalog validation is the embedded path's (issue
+        // #11); the runtime refusal is the backstop here.
+        embedded_catalog: None,
     });
     let app = siros_flow_service::http::router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
