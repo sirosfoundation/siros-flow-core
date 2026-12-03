@@ -23,7 +23,6 @@ tokio = { workspace = true }
 reqwest = { workspace = true }
 url = { workspace = true }
 toml = { workspace = true }
-tracing = { workspace = true }
 form_urlencoded = "1"
 pem = "3"
 flate2 = { workspace = true }

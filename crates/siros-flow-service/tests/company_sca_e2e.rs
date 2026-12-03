@@ -46,7 +46,7 @@ use url::Url;
 use siros_flow_core::bind::BindRegistry;
 use siros_flow_service::state::FlowServiceState;
 use siros_flow_service::store::MemoryFlowStore;
-use siros_flow_service::IssuerCoreClient;
+use siros_flow_service::{FlowStore, IssuerCoreClient};
 
 const ISSUER_BASE: &str = "http://127.0.0.1:8080";
 
@@ -273,7 +273,7 @@ async fn spawn_flow(
     issuer_base_url: &str,
     issuer_public_identifier: String,
     integrator_key: jose_rs::jwk::Jwk,
-) -> String {
+) -> (String, std::sync::Arc<MemoryFlowStore>) {
     let definitions = FlowServiceState::load_definitions(definitions_dir).unwrap();
     let (signer, private) = test_signer("test-flow-key");
     let _ = signer;
@@ -295,10 +295,11 @@ async fn spawn_flow(
         .as_str(),
     )
     .unwrap();
+    let store = std::sync::Arc::new(MemoryFlowStore::new());
     let state = Arc::new(FlowServiceState {
         definitions,
         definitions_dir: definitions_dir.to_owned(),
-        store: Arc::new(MemoryFlowStore::new()),
+        store: store.clone(),
         vault: siros_issuer_service::vault::Vault::new().unwrap(),
         signer: {
             let (verifier_signer, _) = test_signer("test-flow-verifier-key");
@@ -321,7 +322,7 @@ async fn spawn_flow(
     tokio::spawn(async move {
         axum::serve(listener, app).await.unwrap();
     });
-    format!("http://{addr}")
+    (format!("http://{addr}"), store)
 }
 
 // ─── Wallet-side helpers ────────────────────────────────────────────────────
@@ -389,7 +390,8 @@ async fn one_transaction_two_credentials_the_company_sca_end_to_end() {
         issuer_identifier.clone(),
         integrator_private,
     )
-    .await;
+    .await
+    .0;
 
     let client = reqwest::Client::new();
 
@@ -678,6 +680,7 @@ async fn the_wrong_attorney_refuses_the_flow_fail_closed() {
         integrator_private,
     )
     .await;
+    let (flow_url, store) = flow_url;
 
     let client = reqwest::Client::new();
 
@@ -824,4 +827,54 @@ async fn the_wrong_attorney_refuses_the_flow_fail_closed() {
         .await
         .unwrap();
     assert_eq!(status["state"], "failed", "the flow died: {status}");
+
+    // The review's F2 property (§6.6, §10.1/2): the bind-mismatch
+    // failure purged the SEALED subject context (the claims, the
+    // rules — gone with the arm) but PRESERVED the CLEAR,
+    // definition-authored notification events — the SSE stream is
+    // where the embedding frontend learns what happened, so the
+    // refusal must not wipe the narration.
+    let events = status["events"].as_array().cloned().unwrap_or_default();
+    assert!(
+        events.iter().any(|event| {
+            event["event"] == "credentials-presented"
+                && event["step"] == "say-presented"
+                && event["message"]
+                    .as_str()
+                    .is_some_and(|m| m.contains("presented and verified"))
+        }),
+        "the recorded events survive the failure: {events:?}"
+    );
+    // The events are kinds and authored text ONLY — the caller's rule
+    // values (the names) never rode them (§10.2).
+    let events_text = serde_json::to_string(&events).unwrap();
+    assert!(
+        !events_text.contains("Birgitta") && !events_text.contains("Anna"),
+        "never values on the event surface: {events_text}"
+    );
+
+    // The SSE stream is the same record: resumable from zero, it
+    // delivers the surviving events and then closes on the final
+    // state (the stream polls until final; final is failed here).
+    let sse = client
+        .get(format!("{flow_url}/flows/{instance}/events"))
+        .header("accept", "text/event-stream")
+        .send()
+        .await
+        .unwrap();
+    let body = sse.text().await.unwrap();
+    assert!(
+        body.contains("event: credentials-presented"),
+        "the stream delivers the surviving event: {body}"
+    );
+
+    // And the other half of the property: the SEALED context is
+    // purged (the store record — the claims, the rules, the arm's
+    // subject data gone with the failure; the events are the CLEAR
+    // record and survive it).
+    let record = store.get(&instance).await.unwrap().unwrap();
+    assert!(
+        record.sealed_context.is_empty(),
+        "the failure purged the sealed context"
+    );
 }

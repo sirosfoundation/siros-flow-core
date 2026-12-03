@@ -28,7 +28,6 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "net",
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 url = "2"
 toml = "0.8"
-tracing = "0.1"
 siros-issuer-core = { git = "https://github.com/sirosfoundation/siros-issuer-core", tag = "v0.5.0" }
 siros-issuer-service = { git = "https://github.com/sirosfoundation/siros-issuer-core", tag = "v0.5.0" }
 siros-verifier-core = { git = "https://github.com/sirosfoundation/siros-verifier-core", tag = "v0.1.8" }

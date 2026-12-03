@@ -297,15 +297,10 @@ impl IdTokenPlugin {
                         format!("the IdP's JWKS endpoint answered {status}"),
                     ));
                 }
-                let body = response.bytes().await.map_err(|e| {
-                    Error::new(siros_flow_core::error::code::TRANSPORT, e.to_string())
-                })?;
-                if body.len() > 65_536 {
-                    return Err(Error::new(
-                        siros_flow_core::error::code::TRANSPORT,
-                        "the IdP's JWKS exceeds the response budget",
-                    ));
-                }
+                // The response-size budget: refused before allocation
+                // on the header, capped while streaming (§10.4 — a
+                // hostile IdP endpoint cannot buffer unbounded memory).
+                let body = read_body_bounded(response, 65_536, "the IdP's JWKS").await?;
                 let jwks: serde_json::Value = serde_json::from_slice(&body).map_err(|e| {
                     Error::new(
                         siros_flow_core::error::code::TRANSPORT,
@@ -492,6 +487,48 @@ fn token_reference(params: &serde_json::Value) -> Result<ContextRef> {
     Ok(reference)
 }
 
+// ─── Bounded remote reads (§10.4: the ts11 discipline) ──────────────────────
+
+/// Read a remote response body **bounded**: the length header is
+/// refused before any allocation when it already exceeds the budget,
+/// and the stream is capped while it arrives — a hostile or hung
+/// provider can never buffer unbounded memory into the process first.
+/// (The design doc's own rule: "streaming budgets *before*
+/// allocation", verifier-core's ts11 discipline.)
+async fn read_body_bounded(
+    response: reqwest::Response,
+    max_bytes: usize,
+    who: &str,
+) -> Result<Vec<u8>> {
+    if let Some(length) = response.content_length() {
+        if length > max_bytes as u64 {
+            return Err(Error::new(
+                siros_flow_core::error::code::TRANSPORT,
+                format!("{who} announces {length} bytes over the configured budget"),
+            ));
+        }
+    }
+    let mut response = response;
+    let mut body: Vec<u8> = Vec::new();
+    loop {
+        let chunk = response.chunk().await.map_err(|e| {
+            Error::new(
+                siros_flow_core::error::code::TRANSPORT,
+                format!("{who}: {e}"),
+            )
+        })?;
+        let Some(chunk) = chunk else { break };
+        if body.len() + chunk.len() > max_bytes {
+            return Err(Error::new(
+                siros_flow_core::error::code::TRANSPORT,
+                format!("{who} streams over the configured budget"),
+            ));
+        }
+        body.extend_from_slice(&chunk);
+    }
+    Ok(body)
+}
+
 // ─── The reference fetch provider: `http-json` ─────────────────────────────
 
 /// The reference fetch provider (§6.5): POSTs the step's declared
@@ -563,21 +600,11 @@ impl FetchPlugin for HttpJsonPlugin {
                 format!("the provider answered {status}"),
             ));
         }
-        // The response-size budget: checked on arrival (the body is
-        // already buffered by reqwest; the budget bounds the parse).
-        let body = response
-            .bytes()
-            .await
-            .map_err(|e| Error::new(siros_flow_core::error::code::TRANSPORT, e.to_string()))?;
-        if body.len() > self.max_response_bytes {
-            return Err(Error::new(
-                siros_flow_core::error::code::TRANSPORT,
-                format!(
-                    "the provider's response is {} bytes over the configured budget",
-                    body.len() - self.max_response_bytes
-                ),
-            ));
-        }
+        // The response-size budget: refused before allocation on the
+        // header, capped while streaming (§10.4 — the budget bounds the
+        // buffer, never the other way around).
+        let body =
+            read_body_bounded(response, self.max_response_bytes, "the provider's response").await?;
         serde_json::from_slice(&body).map_err(|e| {
             Error::new(
                 siros_flow_core::error::code::TRANSPORT,

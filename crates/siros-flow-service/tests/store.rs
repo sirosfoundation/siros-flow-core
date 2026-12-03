@@ -171,6 +171,53 @@ async fn the_sweep_expires_and_purges_sealed_context() {
 }
 
 #[tokio::test]
+async fn the_sweep_expiry_moves_the_version_so_a_stale_update_refuses() {
+    // The store contract: "applies only at expected_version — a
+    // concurrent response and a sweep cannot interleave." The expiry
+    // transition is a move of the record, so it bumps the version: a
+    // walker holding a pre-sweep snapshot (an arm claimed just before
+    // the TTL passed) cannot resurrect an expired flow — final is
+    // final (§8.6).
+    let store = MemoryFlowStore::new();
+    store
+        .insert(FlowRecord::new(
+            "race".to_owned(),
+            instance("race"),
+            vec![1],
+        ))
+        .await
+        .unwrap();
+    let claimed = store.get("race").await.unwrap().unwrap();
+    assert_eq!(claimed.version, 0);
+
+    // The sweep expires the instance (past its TTL) and moves the CAS
+    // token with it.
+    store.sweep(2_000, 3_600).await.unwrap();
+    let expired = store.get("race").await.unwrap().unwrap();
+    assert_eq!(expired.instance.state, FlowState::Expired);
+    assert!(expired.sealed_context.is_empty());
+    assert_eq!(expired.version, 1);
+
+    // The walker's stale CAS refuses — the record stays Expired, the
+    // sealed data stays purged.
+    let error = store
+        .update(
+            "race",
+            claimed.version,
+            instance("race"),
+            None,
+            vec![9, 9],
+            Vec::new(),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, "illegal_transition");
+    let after = store.get("race").await.unwrap().unwrap();
+    assert_eq!(after.instance.state, FlowState::Expired);
+    assert!(after.sealed_context.is_empty());
+}
+
+#[tokio::test]
 async fn a_duplicate_instance_refuses() {
     let store = MemoryFlowStore::new();
     store

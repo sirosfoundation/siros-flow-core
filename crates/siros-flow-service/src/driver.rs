@@ -511,7 +511,11 @@ fn derive_subject(
 }
 
 /// Fail the flow instance (best-effort persist: the refusal is the
-/// answer either way — fail-closed beats perfect bookkeeping).
+/// answer either way — fail-closed beats perfect bookkeeping). The
+/// sealed context is purged (subject data); the recorded events are
+/// CLEAR, definition-authored narration (§6.6) and survive the failure
+/// — the SSE stream and the status read are where a frontend learns
+/// what happened.
 async fn fail(state: &FlowServiceState, flow_instance: &str, version: u64) {
     let Ok(Some(record)) = state.store.get(flow_instance).await else {
         return;
@@ -531,7 +535,7 @@ async fn fail(state: &FlowServiceState, flow_instance: &str, version: u64) {
             instance,
             None,
             Vec::new(),
-            Vec::new(),
+            record.events.clone(),
         )
         .await;
 }
