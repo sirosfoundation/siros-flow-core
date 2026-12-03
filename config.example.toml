@@ -5,6 +5,20 @@
 # directory is loaded, validated, and exposed
 # (POST /flows/{flow}/start). No flow is hard-coded.
 
+# Root-level settings (before any [section] — a key after a section
+# header belongs to that section, TOML's one trap here):
+# How long an armed OID4VP request may wait for its response.
+presentation_ttl_seconds = 300
+# Flow instance lifetime from start to final — the sweep expires
+# instances past it (default 600: the arm's 300 plus the walk's slack).
+instance_ttl_seconds = 600
+# Flow instance retention after expiry (the sweep).
+retention_after_final_seconds = 3600
+# The PDP deciding presentation trust (go-trust's AuthZEN evaluation
+# endpoint). Absent ⇒ fail-closed: every presentation trust decision
+# refuses.
+# pdp = "http://go-trust:8080/api/az"
+
 [service]
 # host:port to bind.
 bind = "0.0.0.0:8080"
@@ -43,16 +57,3 @@ integrator_id = "https://flow.siros.org/"
 # The integrator signing key (JWK file; the issuer's registry carries
 # the public key).
 integrator_key_path = "config/integrator.jwk"
-
-# The PDP deciding presentation trust (go-trust's AuthZEN evaluation
-# endpoint). Absent ⇒ fail-closed: every presentation trust decision
-# refuses.
-# pdp = "http://go-trust:8080/api/az"
-
-# How long an armed OID4VP request may wait for its response.
-presentation_ttl_seconds = 300
-# Flow instance lifetime from start to final — the sweep expires
-# instances past it (default 600: the arm's 300 plus the walk's slack).
-instance_ttl_seconds = 600
-# Flow instance retention after expiry (the sweep).
-retention_after_final_seconds = 3600
