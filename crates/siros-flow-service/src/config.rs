@@ -32,6 +32,11 @@ pub struct Config {
     /// for its response (seconds). Default 300.
     #[serde(default = "default_presentation_ttl")]
     pub presentation_ttl_seconds: i64,
+    /// Flow instance lifetime from start to final (seconds) — the
+    /// sweep expires instances past it (§10). Default 600 (the
+    /// presentation arm's 300 plus the response walk's slack).
+    #[serde(default = "default_instance_ttl")]
+    pub instance_ttl_seconds: i64,
     /// Flow instance retention after expiry (the sweep, §10).
     #[serde(default = "default_retention")]
     pub retention_after_final_seconds: i64,
@@ -214,13 +219,51 @@ fn default_presentation_ttl() -> i64 {
     300
 }
 
+fn default_instance_ttl() -> i64 {
+    600
+}
+
 fn default_retention() -> i64 {
     3_600
 }
 
 impl Config {
     pub fn from_toml_str(text: &str) -> Result<Self> {
-        toml::from_str(text)
-            .map_err(|e| siros_flow_core::Error::configuration(format!("flow config: {e}")))
+        let config: Self = toml::from_str(text)
+            .map_err(|e| siros_flow_core::Error::configuration(format!("flow config: {e}")))?;
+        config.validate()?;
+        Ok(config)
+    }
+
+    /// The fail-closed startup validation: the three lifetime knobs
+    /// are positive and bounded (a negative instance TTL would start
+    /// an already-expired flow; one near i64::MAX overflows the
+    /// engine's expiry arithmetic \u{2014} it refuses there too, but the
+    /// config is the front door and nonsense never reaches a start).
+    /// The instance TTL must also cover the presentation arm (a
+    /// parked request needs its own TTL's worth of lifetime).
+    fn validate(&self) -> Result<()> {
+        use siros_flow_core::Error;
+        const MAX_TTL_SECONDS: i64 = 10 * 365 * 24 * 3600; // ten years
+        for (name, seconds) in [
+            ("presentation_ttl_seconds", self.presentation_ttl_seconds),
+            ("instance_ttl_seconds", self.instance_ttl_seconds),
+            (
+                "retention_after_final_seconds",
+                self.retention_after_final_seconds,
+            ),
+        ] {
+            if seconds <= 0 || seconds > MAX_TTL_SECONDS {
+                return Err(Error::configuration(format!(
+                    "{name} = {seconds} \u{2014} the lifetime knobs are positive seconds, bounded by {MAX_TTL_SECONDS}"
+                )));
+            }
+        }
+        if self.instance_ttl_seconds < self.presentation_ttl_seconds {
+            return Err(Error::configuration(
+                "instance_ttl_seconds < presentation_ttl_seconds \u{2014} a parked presentation arm needs its own TTL's worth of instance lifetime",
+            ));
+        }
+        Ok(())
     }
 }

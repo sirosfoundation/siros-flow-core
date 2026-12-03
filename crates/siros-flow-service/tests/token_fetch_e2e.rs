@@ -347,6 +347,7 @@ async fn spawn_flow(
         issuer: Arc::new(client),
         public_url: Url::parse(ISSUER_BASE).unwrap(),
         presentation_ttl_seconds: 300,
+        instance_ttl_seconds: 600,
         default_carrier: siros_flow_core::language::Carrier::Deeplink,
         retention_after_final_seconds: 3_600,
         bind_registry,
