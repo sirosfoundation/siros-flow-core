@@ -209,6 +209,19 @@ async fn spawn_issuer(
         refresh_token: None,
         response_encryption_required,
         emit_credential_metadata_on_response: false,
+        metadata_signer: None,
+        // v0.5.0 (deployability): the six new AppState members, at
+        // their neutral test posture — the configured session TTL
+        // defaults, unlimited concurrency, the explicit 2 MiB body
+        // limit, no background loops (intervals 0), the no-op meter.
+        session_default_ttl_seconds: 300,
+        session_max_ttl_seconds: 3600,
+        concurrency: std::sync::Arc::new(siros_issuer_service::concurrency::ConcurrencyGauge::new(
+            0,
+        )),
+        max_body_bytes: 2 * 1024 * 1024,
+        task_beats: std::sync::Arc::new(siros_issuer_service::api::TaskBeats::default()),
+        metrics: std::sync::Arc::new(siros_issuer_service::metrics::RequestMetrics::new()),
         disclosure_policies: Default::default(),
         clients: Arc::new(flow_integrator_registry(integrator_public)),
         scopes: HashMap::new(),
@@ -334,6 +347,7 @@ async fn spawn_flow(
         issuer: Arc::new(client),
         public_url: Url::parse(ISSUER_BASE).unwrap(),
         presentation_ttl_seconds: 300,
+        instance_ttl_seconds: 600,
         default_carrier: siros_flow_core::language::Carrier::Deeplink,
         retention_after_final_seconds: 3_600,
         bind_registry,

@@ -114,3 +114,23 @@ fn the_wire_labels_are_stable() {
     assert_eq!(StepState::Done.label(), "done");
     assert_eq!(StepState::Failed.label(), "failed");
 }
+
+#[test]
+fn an_overflowing_ttl_refuses_not_wraps() {
+    // The engine's own arithmetic discipline: a TTL near i64::MAX
+    // must refuse (checked_add), never wrap the expiry (a wrapped
+    // expiry is garbage in release and a panic in debug). The
+    // service's config validation rejects nonsense upstream; the
+    // engine does not trust it to.
+    let definition =
+        FlowDefinition::from_yaml("flow: ttl-overflow\nlanguage_version: 1\nsteps:\n  - end\n")
+            .unwrap();
+    let error = FlowInstance::start(&definition, 1_000, i64::MAX).unwrap_err();
+    assert_eq!(error.code, "configuration");
+    assert!(
+        error.message.contains("overflows the expiry arithmetic"),
+        "the refusal names the arithmetic: {error}"
+    );
+    // A sane TTL still starts.
+    assert!(FlowInstance::start(&definition, 1_000, 600).is_ok());
+}

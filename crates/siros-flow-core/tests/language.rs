@@ -394,3 +394,21 @@ fn end_is_a_step_and_carries_no_parameters() {
             .unwrap();
     assert!(matches!(definition.steps[0], Step::End));
 }
+
+#[test]
+fn unknown_top_level_keys_refuse_at_load() {
+    // Fail-closed at the top level too (§5.4): a key the language does
+    // not know — here the §5.1 sketch's `context:` header — is a load
+    // refusal, never a silently dropped key. (Every step struct already
+    // refuses unknown fields; the definition itself must not be the
+    // gap in that fence.)
+    let error = FlowDefinition::from_yaml(
+        "flow: extra\nlanguage_version: 1\ncontext: {issuer: https://bw.example.org}\nsteps:\n  - end\n",
+    )
+    .unwrap_err();
+    assert_eq!(error.code, "flow_language_invalid");
+    assert!(
+        error.message.contains("unknown field") && error.message.contains("context"),
+        "the refusal names the stray key: {error}"
+    );
+}

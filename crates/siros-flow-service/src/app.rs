@@ -6,7 +6,6 @@
 //! nothing disabled: the PDP is go-trust's either way.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use url::Url;
@@ -18,36 +17,6 @@ use crate::config::Config;
 use crate::issuer_client::{IssuerClient, IssuerCoreClient};
 use crate::state::FlowServiceState;
 use crate::store::MemoryFlowStore;
-
-/// A status allocator that writes to one configured list (the
-/// deployment's status service): sequential indices with
-/// unpredictable starts (the §9.1 discipline is the service's, not
-/// the client's, when it owns allocation).
-struct SequentialAllocator {
-    list_url: Url,
-    next: AtomicU64,
-}
-
-#[async_trait::async_trait]
-impl siros_issuer_service::status::StatusAllocator for &SequentialAllocator {
-    async fn allocate(
-        &self,
-        _exp: Option<String>,
-    ) -> siros_issuer_core::Result<siros_issuer_core::status_client::StatusRef> {
-        Ok(siros_issuer_core::status_client::StatusRef {
-            list_url: self.list_url.clone(),
-            index: self.next.fetch_add(1, Ordering::SeqCst),
-        })
-    }
-    async fn update(
-        &self,
-        _list_url: &Url,
-        _index: u64,
-        _status: siros_issuer_core::status_client::Status,
-    ) -> siros_issuer_core::Result<()> {
-        Ok(())
-    }
-}
 
 /// Build the whole application from the config: the flow state, the
 /// (optional) embedded issuer, and the merged router.
@@ -104,7 +73,6 @@ pub async fn build(config: &Config) -> Result<App> {
 
     // The request-object signer (the verifier role) + its x5c.
     let (verifier_signer, cert_chain_der) = verifier_signing(config)?;
-    let _ = cert_chain_der.clone();
 
     // The PDP: configured ⇒ go-trust's AuthZEN client; absent ⇒
     // fail-closed (every presentation trust decision refuses).
@@ -207,6 +175,7 @@ pub async fn build(config: &Config) -> Result<App> {
         issuer,
         public_url: public_url.clone(),
         presentation_ttl_seconds: config.presentation_ttl_seconds,
+        instance_ttl_seconds: config.instance_ttl_seconds,
         default_carrier: config
             .service
             .default_carrier
@@ -481,6 +450,23 @@ async fn build_embedded_issuer(
         // display content and a deployment opts in. The knob only ever
         // ADDS members around the auxiliary-data carrier; it never
         // gates the openings.
+        // Issue #52 (issuer-core's separate metadata signer): None — the
+        // embedded issuer signs its metadata with the attestation key,
+        // exactly as before; a flow deployment whose trust framework
+        // lists the metadata signer apart opts in via its own config.
+        metadata_signer: None,
+        // v0.5.0 (deployability): the six new AppState members, at
+        // their neutral test posture — the configured session TTL
+        // defaults, unlimited concurrency, the explicit 2 MiB body
+        // limit, no background loops (intervals 0), the no-op meter.
+        session_default_ttl_seconds: 300,
+        session_max_ttl_seconds: 3600,
+        concurrency: std::sync::Arc::new(siros_issuer_service::concurrency::ConcurrencyGauge::new(
+            0,
+        )),
+        max_body_bytes: 2 * 1024 * 1024,
+        task_beats: std::sync::Arc::new(siros_issuer_service::api::TaskBeats::default()),
+        metrics: std::sync::Arc::new(siros_issuer_service::metrics::RequestMetrics::new()),
         emit_credential_metadata_on_response: false,
         // The ARF disclosure policies (issuer-core's gap 3): ABSENT —
         // the embedded issuer's credentials speak the conformance

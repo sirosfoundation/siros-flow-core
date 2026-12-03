@@ -186,9 +186,17 @@ async fn start(
             "the flow start body is the inputs object",
         )));
     }
-    let awaiting = driver::start_flow(&state, &definition, inputs, 600)
-        .await
-        .map_err(err)?;
+    let awaiting = driver::start_flow(
+        &state,
+        &definition,
+        inputs,
+        // The instance lifetime is deployment config
+        // (`instance_ttl_seconds`), not a code constant — the sweep
+        // expires instances past it (§10).
+        state.instance_ttl_seconds,
+    )
+    .await
+    .map_err(err)?;
     Ok(Json(json!({
         "flow": flow,
         "instance": awaiting.flow_instance,

@@ -247,10 +247,20 @@ impl FlowStore for MemoryFlowStore {
                 if let Some(armed) = record.armed.take() {
                     handles.remove(&armed.handle);
                 }
+                // The expiry transition is a move of the record, so it
+                // moves the CAS token with it: a walker holding a
+                // pre-sweep snapshot (an arm claimed just before the
+                // TTL passed) fails its `update(expected_version)`
+                // instead of resurrecting an expired flow — final is
+                // final, and the contract's "a concurrent response and
+                // a sweep cannot interleave" holds.
+                record.version += 1;
                 let _ = id;
             } else if record.instance.state.is_final()
                 && record.instance.expires_at_unix + retention_after_final_secs < now_unix
             {
+                // A retention purge on a final record: no legal writer
+                // exists to race (final is final), so no version move.
                 record.sealed_context = Vec::new();
             }
         }

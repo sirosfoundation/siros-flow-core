@@ -34,6 +34,19 @@ steps:
             - { path: [company_statutory_full_name] }
       require: [pid, poa]
 
+  - notify:
+      # §6.6: the typed event for the flow's audiences — the embedding
+      # frontend's SSE stream. Kinds and this definition-authored text
+      # only (context values never ride events, §10.1/§10.2). The
+      # presentation is complete: the event narrates what the walk
+      # holds, and a later failure preserves it (the events are the
+      # CLEAR record — the frontend's explanation survives a
+      # fail-closed refusal).
+      id: say-presented
+      event: credentials-presented
+      message: >-
+        The PID and PoA were presented and verified.
+
   - bind:
       id: poa-attorney-is-pid-subject
       # rule-match: the caller's rule names the PoA's attorney — the
