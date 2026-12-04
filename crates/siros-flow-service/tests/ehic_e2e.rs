@@ -26,7 +26,6 @@
 //! credential traffic (issuer-core, the OIDF-conformance-proven
 //! pre-authorized path), and the definition itself (flows/).
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -147,41 +146,6 @@ const FLOW_INTEGRATOR_ID: &str = "https://flow.example.org/";
 
 const CLIENT_PRIVATE_JWK: &str = r#"{"kty":"EC","x":"MpY3glbcq9njtQLM1hCREOrfQqPgOKyGOl7xkMwHsSI","y":"ZDT-zr7lt2R12MaFbXuapq4eXS5hprKjegb5yq3UlXE","crv":"P-256","d":"gaknst5YK3n03zh8vvDXA4HydaNQfzYtnC0CiMHADmI","kid":"test-client-key-1","alg":"ES256","use":"sig"}"#;
 
-fn flow_integrator_registry(
-    public: &jose_rs::jwk::Jwk,
-) -> siros_issuer_service::client_auth::ClientRegistry {
-    let mut clients = HashMap::new();
-    clients.insert(
-        FLOW_INTEGRATOR_ID.to_owned(),
-        siros_issuer_service::client_auth::ClientRegistration {
-            jwks: vec![serde_json::to_value(public.to_public_jwk()).unwrap()],
-            redirect_uris: vec![],
-            allow_any_redirect_uri: false,
-            scope: None,
-        },
-    );
-    // The suite-shaped wallet client (the issuer's token endpoint demands
-    // client auth on every grant — the §12.2-resolved surface).
-    clients.insert(
-        "suite-wallet".to_owned(),
-        siros_issuer_service::client_auth::ClientRegistration {
-            jwks: vec![serde_json::json!({
-                "kty": "EC",
-                "x": "MpY3glbcq9njtQLM1hCREOrfQqPgOKyGOl7xkMwHsSI",
-                "y": "ZDT-zr7lt2R12MaFbXuapq4eXS5hprKjegb5yq3UlXE",
-                "crv": "P-256",
-                "kid": "test-client-key-1",
-                "alg": "ES256",
-                "use": "sig",
-            })],
-            redirect_uris: vec!["http://localhost:3000/cb".to_owned()],
-            allow_any_redirect_uri: false,
-            scope: Some("pid".to_owned()),
-        },
-    );
-    siros_issuer_service::client_auth::ClientRegistry { clients }
-}
-
 async fn spawn_issuer(
     integrator_public: &jose_rs::jwk::Jwk,
 ) -> (
@@ -203,68 +167,19 @@ async fn spawn_issuer(
         list_url: Url::parse("http://127.0.0.1:9/lists/test-list").unwrap(),
         next_index: AtomicU64::new(3),
     });
-    let (public_nonces, public_nonce_slots, response_encryption_required) =
-        common::embedded_postures();
-    let state = siros_issuer_service::api::AppState {
-        catalog: Arc::new(std::sync::RwLock::new(Arc::new(catalog))),
-        issuer_base: Url::parse(ISSUER_BASE).unwrap(),
-        authorization_servers: vec![],
-        refresh: Arc::new(siros_issuer_service::api::RefreshStatus::default()),
-        sessions: Arc::new(siros_issuer_service::store::MemoryStore::new()),
-        dpop: Arc::new(siros_issuer_service::dpop::DpopValidator::new(60)),
-        public_nonces,
-        public_nonce_slots,
-        login_url: None,
-        pre_authorized_client_auth: siros_issuer_service::config::PreAuthorizedClientAuth::Required,
-        refresh_token: None,
-        response_encryption_required,
-        emit_credential_metadata_on_response: false,
-        metadata_signer: None,
-        // v0.5.0 (deployability): the six new AppState members, at
-        // their neutral test posture — the configured session TTL
-        // defaults, unlimited concurrency, the explicit 2 MiB body
-        // limit, no background loops (intervals 0), the no-op meter.
-        // The v0.6.0 member: D12's tx_code grinding lockout (the
-        // neutral default; 0 = the old unlimited posture — our
-        // flows use fixed tx codes, so the counter never trips).
-        tx_code_max_attempts: 5,
-        session_default_ttl_seconds: 300,
-        session_max_ttl_seconds: 3600,
-        concurrency: std::sync::Arc::new(siros_issuer_service::concurrency::ConcurrencyGauge::new(
-            0,
-        )),
-        max_body_bytes: 2 * 1024 * 1024,
-        task_beats: std::sync::Arc::new(siros_issuer_service::api::TaskBeats::default()),
-        metrics: std::sync::Arc::new(siros_issuer_service::metrics::RequestMetrics::new()),
-        disclosure_policies: Default::default(),
-        clients: Arc::new(flow_integrator_registry(integrator_public)),
-        scopes: HashMap::new(),
-        endpoint_paths: siros_issuer_core::oid4vci::EndpointPaths::default(),
-        deferred_interval_seconds: 5,
-        auxiliary_data_plans: std::collections::BTreeMap::new(),
-        request_encryption_key: None,
-        cert_chain_der: signer_cert_chain(&private),
-        attestation: Arc::new(siros_issuer_service::client_auth::WildcardRulesPolicy::new(
-            Vec::new(),
-        )),
-        wallet_attestation: None,
-        pre_auth_binding: None,
-        signer: Arc::new(signer.clone()),
-        vault: Arc::new(siros_issuer_service::vault::Vault::new().unwrap()),
-        pdp: Arc::new(PermitPdp),
-        allocator: allocator.clone(),
+    // The harness AppState, assembled once in common::issuer_app_state
+    // (sonar's duplication gate counts a pasted AppState block per
+    // test file; the per-test variables are the parameters).
+    let state = common::issuer_app_state(
+        Url::parse(ISSUER_BASE).unwrap(),
+        catalog,
+        integrator_public,
+        signer,
+        signer_cert_chain(&private),
+        allocator.clone(),
+        Arc::new(PermitPdp),
         events_tx,
-        credential_validity_seconds: 3600,
-        access_token_ttl_seconds: 300,
-        c_nonce_ttl_seconds: 300,
-        rulebooks: HashMap::new(),
-        zk_seeds: Default::default(),
-        rate_counters: siros_issuer_service::rate_limit::WalletRateCounters::from_config(
-            &config.rate_limit,
-        ),
-        rate_limit: config.rate_limit.clone(),
-        circuit_manifest: None,
-    };
+    );
     let app = siros_issuer_service::api::router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();

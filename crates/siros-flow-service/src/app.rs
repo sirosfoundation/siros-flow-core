@@ -475,20 +475,20 @@ async fn build_embedded_issuer(
         // exactly as before; a flow deployment whose trust framework
         // lists the metadata signer apart opts in via its own config.
         metadata_signer: None,
-        // v0.5.0 (deployability): the six new AppState members, at
-        // their neutral test posture — the configured session TTL
-        // defaults, unlimited concurrency, the explicit 2 MiB body
-        // limit, no background loops (intervals 0), the no-op meter.
-        // The session TTL knobs, the in-flight gauge, the body limit,
-        // the task heartbeats, the metrics, and D12's tx_code grinding
-        // lockout — riding the config (see build()), not a literal:
-        // the shipped default is 5 attempts (0 = the old unlimited;
-        // our flows use fixed tx codes, so the counter never trips).
+        // v0.5.0 (deployability): five AppState members at their
+        // NEUTRAL test posture — the session TTL defaults, unlimited
+        // concurrency, the explicit 2 MiB body limit, no background
+        // loops (intervals 0), the no-op meter. These are LITERALS in
+        // this harness, deliberately: the deployment's [embedded.*]
+        // knobs that flow-core forwards are the issuer-session ones
+        // below, not these.
         session_default_ttl_seconds: 300,
         session_max_ttl_seconds: 3600,
-        // D12's lockout rides the embedded config's own SessionCfg
-        // (this fn's config IS the [embedded.*] section flattened —
-        // per-environment tunable; the shipped default: 5).
+        // The ONE config-backed knob this builder reads: D12's
+        // tx_code grinding lockout rides the [embedded.session]
+        // SessionCfg (per-environment tunable; the shipped default
+        // is 5 — our flows use fixed tx codes, so the counter never
+        // trips).
         tx_code_max_attempts: config.session.tx_code_max_attempts,
         concurrency: std::sync::Arc::new(siros_issuer_service::concurrency::ConcurrencyGauge::new(
             0,
