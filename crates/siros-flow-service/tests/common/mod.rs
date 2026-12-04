@@ -9,7 +9,9 @@
 /// pre-session proofs), and the DELIBERATE plain posture (the review's
 /// #8: the v0.2 default is encryption REQUIRED and the gdc plain-mode
 /// wallets would be refused by it; the to_wallet floor holds either
-/// way — endpoint-enforced).
+/// way — endpoint-enforced). Used by three of the four harness
+/// binaries; the allow covers the fourth's clippy.
+#[allow(dead_code)]
 #[allow(clippy::type_complexity)]
 pub fn embedded_postures() -> (
     std::sync::Arc<std::sync::Mutex<std::collections::VecDeque<(String, i64)>>>,
@@ -25,6 +27,9 @@ pub fn embedded_postures() -> (
 
 /// The integrator + suite-wallet client registry every harness wires
 /// (the flow service's own identity + the dev wallet's test key).
+/// Used by three of the four harness binaries; the allow covers the
+/// fourth's clippy.
+#[allow(dead_code)]
 pub fn flow_integrator_registry(
     public: &jose_rs::jwk::Jwk,
 ) -> siros_issuer_service::client_auth::ClientRegistry {
@@ -68,6 +73,7 @@ pub fn flow_integrator_registry(
 /// so a test never grinds.
 #[allow(clippy::type_complexity)]
 #[allow(clippy::too_many_arguments)]
+#[allow(dead_code)]
 pub fn issuer_app_state(
     base: url::Url,
     catalog: siros_verifier_core::ts11::Catalog,
@@ -138,4 +144,127 @@ pub fn issuer_app_state(
         rate_limit: Default::default(),
         circuit_manifest: None,
     }
+}
+
+// ─── The shared harness doubles and helpers ─────────────────────────────────
+
+/// The permit-everything PDP double (the harness's trust posture: no
+/// refusal should come from the trust plane; the flows under test
+/// gate themselves).
+pub struct PermitPdp;
+
+#[async_trait::async_trait]
+impl siros_issuer_service::pdp::TrustPdp for PermitPdp {
+    async fn permit(
+        &self,
+        _query: &siros_issuer_core::trust::IssuanceTrustQuery,
+    ) -> siros_issuer_core::Result<()> {
+        Ok(())
+    }
+    async fn permit_presentation(
+        &self,
+        _query: &siros_verifier_core::trust::TrustQuery,
+    ) -> siros_issuer_core::Result<()> {
+        Ok(())
+    }
+    async fn permit_wallet_provider(
+        &self,
+        _query: &siros_issuer_core::trust::WalletProviderTrustQuery,
+    ) -> siros_issuer_core::Result<()> {
+        Ok(())
+    }
+}
+
+/// The recording allocator (status indices): a deterministic
+/// per-harness index counter — the tests assert the indices the
+/// issuance recorded.
+#[allow(dead_code)]
+pub struct RecordingAllocator {
+    pub list_url: url::Url,
+    pub next_index: std::sync::atomic::AtomicU64,
+}
+
+#[async_trait::async_trait]
+impl siros_issuer_service::status::StatusAllocator for RecordingAllocator {
+    async fn allocate(
+        &self,
+        _exp: Option<String>,
+    ) -> siros_issuer_core::Result<siros_issuer_core::status_client::StatusRef> {
+        Ok(siros_issuer_core::status_client::StatusRef {
+            list_url: self.list_url.clone(),
+            index: self
+                .next_index
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst),
+        })
+    }
+    async fn update(
+        &self,
+        _list_url: &url::Url,
+        _index: u64,
+        _status: siros_issuer_core::status_client::Status,
+    ) -> siros_issuer_core::Result<()> {
+        Ok(())
+    }
+}
+
+/// The issuer harness's signing key (a fresh ES256 pair, kid-tagged).
+pub fn test_signer(kid: &str) -> (siros_issuer_core::signer::JwkSigner, jose_rs::jwk::Jwk) {
+    let mut jwk = jose_rs::jwk::generate_ec("P-256").expect("keygen");
+    jwk.alg = Some("ES256".to_owned());
+    jwk.kid = Some(kid.to_owned());
+    let signer = siros_issuer_core::signer::JwkSigner::new(jwk.clone()).expect("signer");
+    (signer, jwk)
+}
+
+/// The verifier-issuer leaf's DER chain (SAN DNS = the harness host).
+pub fn signer_cert_chain(private: &jose_rs::jwk::Jwk) -> Vec<Vec<u8>> {
+    let d = private.d.as_deref().expect("private scalar");
+    let bytes = siros_issuer_core::sdjwt_issue::b64u_decode(d).expect("d is base64url");
+    let key = p256::ecdsa::SigningKey::from_slice(&bytes).expect("signing key");
+    use p256::pkcs8::EncodePrivateKey;
+    let pkcs8 = key.to_pkcs8_der().unwrap();
+    let kp = rcgen::KeyPair::from_pkcs8_der_and_sign_algo(
+        &rustls_pki_types::PrivatePkcs8KeyDer::from(pkcs8.as_bytes()),
+        &rcgen::PKCS_ECDSA_P256_SHA256,
+    )
+    .unwrap();
+    let params = rcgen::CertificateParams::new(vec!["flow.example.org".to_string()]).unwrap();
+    vec![params.self_signed(&kp).unwrap().der().to_vec()]
+}
+
+/// A wallet-side ES256 key (used by two of the three harnesses; the
+/// third's binary does not carry it, hence the allow).
+#[allow(dead_code)]
+pub fn ec_key() -> jose_rs::jwk::Jwk {
+    let mut jwk = jose_rs::jwk::generate_ec("P-256").expect("keygen");
+    jwk.alg = Some("ES256".to_owned());
+    jwk
+}
+
+/// Sign a JWT with the harness's shape (typ-tagged, optional embedded JWK).
+/// (Three of four harnesses; the allow covers the rest.)
+#[allow(dead_code)]
+pub fn sign_jwt(
+    key: &jose_rs::jwk::Jwk,
+    typ: &str,
+    claims: &serde_json::Value,
+    embed_jwk: bool,
+) -> String {
+    let mut header = jose_rs::JoseHeader::new("ES256");
+    header.typ = Some(typ.to_owned());
+    header.kid = key.kid.clone();
+    if embed_jwk {
+        header.jwk = Some(serde_json::to_value(key.to_public_jwk()).unwrap());
+    }
+    let payload = serde_json::to_vec(claims).unwrap();
+    let mut opts = jose_rs::jws::compact::SignOptions::new();
+    if embed_jwk {
+        opts = opts.with_key_reference_headers(true);
+    }
+    jose_rs::jws::compact::sign_with_jwk_options(key, &payload, &header, &opts).expect("jwt signs")
+}
+
+/// The family clock.
+pub fn now_unix() -> i64 {
+    siros_issuer_service::status::now_unix()
 }

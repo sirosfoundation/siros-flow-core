@@ -40,87 +40,17 @@ use siros_flow_service::IssuerCoreClient;
 #[path = "common/mod.rs"]
 mod common;
 
+use common::{
+    ec_key, now_unix, sign_jwt, signer_cert_chain, test_signer, PermitPdp, RecordingAllocator,
+};
+
 const ISSUER_BASE: &str = "http://127.0.0.1:8080";
 
 // ─── Test PDPs (both boundaries permit; refusals are unit-tested) ───────────
 
-struct PermitPdp;
-
-#[async_trait::async_trait]
-
-impl siros_issuer_service::pdp::TrustPdp for PermitPdp {
-    async fn permit(
-        &self,
-        _query: &siros_issuer_core::trust::IssuanceTrustQuery,
-    ) -> siros_issuer_core::Result<()> {
-        Ok(())
-    }
-    async fn permit_presentation(
-        &self,
-        _query: &siros_verifier_core::trust::TrustQuery,
-    ) -> siros_issuer_core::Result<()> {
-        Ok(())
-    }
-    async fn permit_wallet_provider(
-        &self,
-        _query: &siros_issuer_core::trust::WalletProviderTrustQuery,
-    ) -> siros_issuer_core::Result<()> {
-        Ok(())
-    }
-}
-
 // ─── The recording allocator (status indices) ──────────────────────────────
 
-struct RecordingAllocator {
-    list_url: Url,
-    next_index: AtomicU64,
-}
-
-#[async_trait::async_trait]
-impl siros_issuer_service::status::StatusAllocator for RecordingAllocator {
-    async fn allocate(
-        &self,
-        _exp: Option<String>,
-    ) -> siros_issuer_core::Result<siros_issuer_core::status_client::StatusRef> {
-        Ok(siros_issuer_core::status_client::StatusRef {
-            list_url: self.list_url.clone(),
-            index: self.next_index.fetch_add(1, Ordering::SeqCst),
-        })
-    }
-    async fn update(
-        &self,
-        _list_url: &Url,
-        _index: u64,
-        _status: siros_issuer_core::status_client::Status,
-    ) -> siros_issuer_core::Result<()> {
-        Ok(())
-    }
-}
-
 // ─── Spawn helpers ─────────────────────────────────────────────────────────
-
-fn test_signer(kid: &str) -> (siros_issuer_core::signer::JwkSigner, jose_rs::jwk::Jwk) {
-    let mut jwk = jose_rs::jwk::generate_ec("P-256").expect("keygen");
-    jwk.alg = Some("ES256".to_owned());
-    jwk.kid = Some(kid.to_owned());
-    let signer = siros_issuer_core::signer::JwkSigner::new(jwk.clone()).expect("signer");
-    (signer, jwk)
-}
-
-fn signer_cert_chain(private: &jose_rs::jwk::Jwk) -> Vec<Vec<u8>> {
-    let d = private.d.as_deref().expect("private scalar");
-    let bytes = siros_issuer_core::sdjwt_issue::b64u_decode(d).expect("d is base64url");
-    let key = p256::ecdsa::SigningKey::from_slice(&bytes).expect("signing key");
-    use p256::pkcs8::EncodePrivateKey;
-    let pkcs8 = key.to_pkcs8_der().unwrap();
-    let kp = rcgen::KeyPair::from_pkcs8_der_and_sign_algo(
-        &rustls_pki_types::PrivatePkcs8KeyDer::from(pkcs8.as_bytes()),
-        &rcgen::PKCS_ECDSA_P256_SHA256,
-    )
-    .unwrap();
-    let params = rcgen::CertificateParams::new(vec!["flow.example.org".to_string()]).unwrap();
-    vec![params.self_signed(&kp).unwrap().der().to_vec()]
-}
 
 fn issuer_config() -> siros_issuer_service::config::Config {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -167,9 +97,6 @@ async fn spawn_issuer(
         list_url: Url::parse("http://127.0.0.1:9/lists/test-list").unwrap(),
         next_index: AtomicU64::new(3),
     });
-    // The harness AppState, assembled once in common::issuer_app_state
-    // (sonar's duplication gate counts a pasted AppState block per
-    // test file; the per-test variables are the parameters).
     let state = common::issuer_app_state(
         Url::parse(ISSUER_BASE).unwrap(),
         catalog,
@@ -258,31 +185,6 @@ async fn spawn_flow(
 }
 
 // ─── Wallet-side helpers (the vc-compatible shapes) ─────────────────────────
-
-fn ec_key() -> jose_rs::jwk::Jwk {
-    let mut jwk = jose_rs::jwk::generate_ec("P-256").expect("keygen");
-    jwk.alg = Some("ES256".to_owned());
-    jwk
-}
-
-fn sign_jwt(key: &jose_rs::jwk::Jwk, typ: &str, claims: &Value, embed_jwk: bool) -> String {
-    let mut header = jose_rs::JoseHeader::new("ES256");
-    header.typ = Some(typ.to_owned());
-    header.kid = key.kid.clone();
-    if embed_jwk {
-        header.jwk = Some(serde_json::to_value(key.to_public_jwk()).unwrap());
-    }
-    let payload = serde_json::to_vec(claims).unwrap();
-    let mut opts = jose_rs::jws::compact::SignOptions::new();
-    if embed_jwk {
-        opts = opts.with_key_reference_headers(true);
-    }
-    jose_rs::jws::compact::sign_with_jwk_options(key, &payload, &header, &opts).expect("jwt signs")
-}
-
-fn now_unix() -> i64 {
-    siros_issuer_service::status::now_unix()
-}
 
 fn proof_jwt(holder: &jose_rs::jwk::Jwk, issuer_base: &Url, nonce: &str) -> String {
     sign_jwt(
