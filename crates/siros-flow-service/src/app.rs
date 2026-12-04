@@ -90,7 +90,10 @@ pub async fn build(config: &Config) -> Result<App> {
     // configured — its OID4VCI routes merge with the flow API. Its
     // loaded catalog also becomes the START-time validation surface
     // (issue #11): the flows' issuance credentials resolve against
-    // the same catalog the issuance steps will drive.
+    // the same catalog the issuance steps will drive. Its SessionCfg
+    // (the flattened [embedded.session]) rides through to the
+    // AppState — D12's tx_code grinding lockout included, so a
+    // deployment tunes the whole session posture per-environment.
     let mut issuer_router: Option<axum::Router> = None;
     let mut embedded_issuer_identifier = None;
     let mut embedded_catalog: Option<std::sync::Arc<siros_verifier_core::ts11::Catalog>> = None;
@@ -476,13 +479,17 @@ async fn build_embedded_issuer(
         // their neutral test posture — the configured session TTL
         // defaults, unlimited concurrency, the explicit 2 MiB body
         // limit, no background loops (intervals 0), the no-op meter.
-        // The v0.6.0 line: the session TTL knobs, the in-flight gauge,
-        // the body limit, the task heartbeats, the metrics, and D12's
-        // tx_code grinding lockout (default 5; 0 = the old unlimited —
+        // The session TTL knobs, the in-flight gauge, the body limit,
+        // the task heartbeats, the metrics, and D12's tx_code grinding
+        // lockout — riding the config (see build()), not a literal:
+        // the shipped default is 5 attempts (0 = the old unlimited;
         // our flows use fixed tx codes, so the counter never trips).
         session_default_ttl_seconds: 300,
         session_max_ttl_seconds: 3600,
-        tx_code_max_attempts: 5,
+        // D12's lockout rides the embedded config's own SessionCfg
+        // (this fn's config IS the [embedded.*] section flattened —
+        // per-environment tunable; the shipped default: 5).
+        tx_code_max_attempts: config.session.tx_code_max_attempts,
         concurrency: std::sync::Arc::new(siros_issuer_service::concurrency::ConcurrencyGauge::new(
             0,
         )),
