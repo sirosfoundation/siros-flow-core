@@ -26,7 +26,6 @@
 //! credential traffic (issuer-core, the OIDF-conformance-proven
 //! pre-authorized path), and the definition itself (flows/).
 
-use std::collections::HashMap;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
 
@@ -41,87 +40,17 @@ use siros_flow_service::IssuerCoreClient;
 #[path = "common/mod.rs"]
 mod common;
 
+use common::{
+    ec_key, now_unix, sign_jwt, signer_cert_chain, test_signer, PermitPdp, RecordingAllocator,
+};
+
 const ISSUER_BASE: &str = "http://127.0.0.1:8080";
 
 // ─── Test PDPs (both boundaries permit; refusals are unit-tested) ───────────
 
-struct PermitPdp;
-
-#[async_trait::async_trait]
-
-impl siros_issuer_service::pdp::TrustPdp for PermitPdp {
-    async fn permit(
-        &self,
-        _query: &siros_issuer_core::trust::IssuanceTrustQuery,
-    ) -> siros_issuer_core::Result<()> {
-        Ok(())
-    }
-    async fn permit_presentation(
-        &self,
-        _query: &siros_verifier_core::trust::TrustQuery,
-    ) -> siros_issuer_core::Result<()> {
-        Ok(())
-    }
-    async fn permit_wallet_provider(
-        &self,
-        _query: &siros_issuer_core::trust::WalletProviderTrustQuery,
-    ) -> siros_issuer_core::Result<()> {
-        Ok(())
-    }
-}
-
 // ─── The recording allocator (status indices) ──────────────────────────────
 
-struct RecordingAllocator {
-    list_url: Url,
-    next_index: AtomicU64,
-}
-
-#[async_trait::async_trait]
-impl siros_issuer_service::status::StatusAllocator for RecordingAllocator {
-    async fn allocate(
-        &self,
-        _exp: Option<String>,
-    ) -> siros_issuer_core::Result<siros_issuer_core::status_client::StatusRef> {
-        Ok(siros_issuer_core::status_client::StatusRef {
-            list_url: self.list_url.clone(),
-            index: self.next_index.fetch_add(1, Ordering::SeqCst),
-        })
-    }
-    async fn update(
-        &self,
-        _list_url: &Url,
-        _index: u64,
-        _status: siros_issuer_core::status_client::Status,
-    ) -> siros_issuer_core::Result<()> {
-        Ok(())
-    }
-}
-
 // ─── Spawn helpers ─────────────────────────────────────────────────────────
-
-fn test_signer(kid: &str) -> (siros_issuer_core::signer::JwkSigner, jose_rs::jwk::Jwk) {
-    let mut jwk = jose_rs::jwk::generate_ec("P-256").expect("keygen");
-    jwk.alg = Some("ES256".to_owned());
-    jwk.kid = Some(kid.to_owned());
-    let signer = siros_issuer_core::signer::JwkSigner::new(jwk.clone()).expect("signer");
-    (signer, jwk)
-}
-
-fn signer_cert_chain(private: &jose_rs::jwk::Jwk) -> Vec<Vec<u8>> {
-    let d = private.d.as_deref().expect("private scalar");
-    let bytes = siros_issuer_core::sdjwt_issue::b64u_decode(d).expect("d is base64url");
-    let key = p256::ecdsa::SigningKey::from_slice(&bytes).expect("signing key");
-    use p256::pkcs8::EncodePrivateKey;
-    let pkcs8 = key.to_pkcs8_der().unwrap();
-    let kp = rcgen::KeyPair::from_pkcs8_der_and_sign_algo(
-        &rustls_pki_types::PrivatePkcs8KeyDer::from(pkcs8.as_bytes()),
-        &rcgen::PKCS_ECDSA_P256_SHA256,
-    )
-    .unwrap();
-    let params = rcgen::CertificateParams::new(vec!["flow.example.org".to_string()]).unwrap();
-    vec![params.self_signed(&kp).unwrap().der().to_vec()]
-}
 
 fn issuer_config() -> siros_issuer_service::config::Config {
     let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -147,41 +76,6 @@ const FLOW_INTEGRATOR_ID: &str = "https://flow.example.org/";
 
 const CLIENT_PRIVATE_JWK: &str = r#"{"kty":"EC","x":"MpY3glbcq9njtQLM1hCREOrfQqPgOKyGOl7xkMwHsSI","y":"ZDT-zr7lt2R12MaFbXuapq4eXS5hprKjegb5yq3UlXE","crv":"P-256","d":"gaknst5YK3n03zh8vvDXA4HydaNQfzYtnC0CiMHADmI","kid":"test-client-key-1","alg":"ES256","use":"sig"}"#;
 
-fn flow_integrator_registry(
-    public: &jose_rs::jwk::Jwk,
-) -> siros_issuer_service::client_auth::ClientRegistry {
-    let mut clients = HashMap::new();
-    clients.insert(
-        FLOW_INTEGRATOR_ID.to_owned(),
-        siros_issuer_service::client_auth::ClientRegistration {
-            jwks: vec![serde_json::to_value(public.to_public_jwk()).unwrap()],
-            redirect_uris: vec![],
-            allow_any_redirect_uri: false,
-            scope: None,
-        },
-    );
-    // The suite-shaped wallet client (the issuer's token endpoint demands
-    // client auth on every grant — the §12.2-resolved surface).
-    clients.insert(
-        "suite-wallet".to_owned(),
-        siros_issuer_service::client_auth::ClientRegistration {
-            jwks: vec![serde_json::json!({
-                "kty": "EC",
-                "x": "MpY3glbcq9njtQLM1hCREOrfQqPgOKyGOl7xkMwHsSI",
-                "y": "ZDT-zr7lt2R12MaFbXuapq4eXS5hprKjegb5yq3UlXE",
-                "crv": "P-256",
-                "kid": "test-client-key-1",
-                "alg": "ES256",
-                "use": "sig",
-            })],
-            redirect_uris: vec!["http://localhost:3000/cb".to_owned()],
-            allow_any_redirect_uri: false,
-            scope: Some("pid".to_owned()),
-        },
-    );
-    siros_issuer_service::client_auth::ClientRegistry { clients }
-}
-
 async fn spawn_issuer(
     integrator_public: &jose_rs::jwk::Jwk,
 ) -> (
@@ -203,64 +97,16 @@ async fn spawn_issuer(
         list_url: Url::parse("http://127.0.0.1:9/lists/test-list").unwrap(),
         next_index: AtomicU64::new(3),
     });
-    let (public_nonces, public_nonce_slots, response_encryption_required) =
-        common::embedded_postures();
-    let state = siros_issuer_service::api::AppState {
-        catalog: Arc::new(std::sync::RwLock::new(Arc::new(catalog))),
-        issuer_base: Url::parse(ISSUER_BASE).unwrap(),
-        authorization_servers: vec![],
-        refresh: Arc::new(siros_issuer_service::api::RefreshStatus::default()),
-        sessions: Arc::new(siros_issuer_service::store::MemoryStore::new()),
-        dpop: Arc::new(siros_issuer_service::dpop::DpopValidator::new(60)),
-        public_nonces,
-        public_nonce_slots,
-        login_url: None,
-        pre_authorized_client_auth: siros_issuer_service::config::PreAuthorizedClientAuth::Required,
-        refresh_token: None,
-        response_encryption_required,
-        emit_credential_metadata_on_response: false,
-        metadata_signer: None,
-        // v0.5.0 (deployability): the six new AppState members, at
-        // their neutral test posture — the configured session TTL
-        // defaults, unlimited concurrency, the explicit 2 MiB body
-        // limit, no background loops (intervals 0), the no-op meter.
-        session_default_ttl_seconds: 300,
-        session_max_ttl_seconds: 3600,
-        concurrency: std::sync::Arc::new(siros_issuer_service::concurrency::ConcurrencyGauge::new(
-            0,
-        )),
-        max_body_bytes: 2 * 1024 * 1024,
-        task_beats: std::sync::Arc::new(siros_issuer_service::api::TaskBeats::default()),
-        metrics: std::sync::Arc::new(siros_issuer_service::metrics::RequestMetrics::new()),
-        disclosure_policies: Default::default(),
-        clients: Arc::new(flow_integrator_registry(integrator_public)),
-        scopes: HashMap::new(),
-        endpoint_paths: siros_issuer_core::oid4vci::EndpointPaths::default(),
-        deferred_interval_seconds: 5,
-        auxiliary_data_plans: std::collections::BTreeMap::new(),
-        request_encryption_key: None,
-        cert_chain_der: signer_cert_chain(&private),
-        attestation: Arc::new(siros_issuer_service::client_auth::WildcardRulesPolicy::new(
-            Vec::new(),
-        )),
-        wallet_attestation: None,
-        pre_auth_binding: None,
-        signer: Arc::new(signer.clone()),
-        vault: Arc::new(siros_issuer_service::vault::Vault::new().unwrap()),
-        pdp: Arc::new(PermitPdp),
-        allocator: allocator.clone(),
+    let state = common::issuer_app_state(
+        Url::parse(ISSUER_BASE).unwrap(),
+        catalog,
+        integrator_public,
+        signer,
+        signer_cert_chain(&private),
+        allocator.clone(),
+        Arc::new(PermitPdp),
         events_tx,
-        credential_validity_seconds: 3600,
-        access_token_ttl_seconds: 300,
-        c_nonce_ttl_seconds: 300,
-        rulebooks: HashMap::new(),
-        zk_seeds: Default::default(),
-        rate_counters: siros_issuer_service::rate_limit::WalletRateCounters::from_config(
-            &config.rate_limit,
-        ),
-        rate_limit: config.rate_limit.clone(),
-        circuit_manifest: None,
-    };
+    );
     let app = siros_issuer_service::api::router(state);
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let addr = listener.local_addr().unwrap();
@@ -339,31 +185,6 @@ async fn spawn_flow(
 }
 
 // ─── Wallet-side helpers (the vc-compatible shapes) ─────────────────────────
-
-fn ec_key() -> jose_rs::jwk::Jwk {
-    let mut jwk = jose_rs::jwk::generate_ec("P-256").expect("keygen");
-    jwk.alg = Some("ES256".to_owned());
-    jwk
-}
-
-fn sign_jwt(key: &jose_rs::jwk::Jwk, typ: &str, claims: &Value, embed_jwk: bool) -> String {
-    let mut header = jose_rs::JoseHeader::new("ES256");
-    header.typ = Some(typ.to_owned());
-    header.kid = key.kid.clone();
-    if embed_jwk {
-        header.jwk = Some(serde_json::to_value(key.to_public_jwk()).unwrap());
-    }
-    let payload = serde_json::to_vec(claims).unwrap();
-    let mut opts = jose_rs::jws::compact::SignOptions::new();
-    if embed_jwk {
-        opts = opts.with_key_reference_headers(true);
-    }
-    jose_rs::jws::compact::sign_with_jwk_options(key, &payload, &header, &opts).expect("jwt signs")
-}
-
-fn now_unix() -> i64 {
-    siros_issuer_service::status::now_unix()
-}
 
 fn proof_jwt(holder: &jose_rs::jwk::Jwk, issuer_base: &Url, nonce: &str) -> String {
     sign_jwt(

@@ -3141,8 +3141,8 @@ dependencies = [
 
 [[package]]
 name = "siros-issuer-core"
-version = "0.5.0"
-source = "git+https://github.com/sirosfoundation/siros-issuer-core?tag=v0.5.0#986860734c41bda73664065abada8c5907cbf27f"
+version = "0.6.0"
+source = "git+https://github.com/sirosfoundation/siros-issuer-core?tag=v0.6.0#3094550d1aa660a89454e30d7eb628d40e4ab45c"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -3161,8 +3161,8 @@ dependencies = [
 
 [[package]]
 name = "siros-issuer-service"
-version = "0.5.0"
-source = "git+https://github.com/sirosfoundation/siros-issuer-core?tag=v0.5.0#986860734c41bda73664065abada8c5907cbf27f"
+version = "0.6.0"
+source = "git+https://github.com/sirosfoundation/siros-issuer-core?tag=v0.6.0#3094550d1aa660a89454e30d7eb628d40e4ab45c"
 dependencies = [
  "aes-gcm",
  "async-stream",

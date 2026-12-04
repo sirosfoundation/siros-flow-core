@@ -90,7 +90,10 @@ pub async fn build(config: &Config) -> Result<App> {
     // configured — its OID4VCI routes merge with the flow API. Its
     // loaded catalog also becomes the START-time validation surface
     // (issue #11): the flows' issuance credentials resolve against
-    // the same catalog the issuance steps will drive.
+    // the same catalog the issuance steps will drive. Its SessionCfg
+    // (the flattened [embedded.session]) rides through to the
+    // AppState — D12's tx_code grinding lockout included, so a
+    // deployment tunes the whole session posture per-environment.
     let mut issuer_router: Option<axum::Router> = None;
     let mut embedded_issuer_identifier = None;
     let mut embedded_catalog: Option<std::sync::Arc<siros_verifier_core::ts11::Catalog>> = None;
@@ -472,12 +475,21 @@ async fn build_embedded_issuer(
         // exactly as before; a flow deployment whose trust framework
         // lists the metadata signer apart opts in via its own config.
         metadata_signer: None,
-        // v0.5.0 (deployability): the six new AppState members, at
-        // their neutral test posture — the configured session TTL
-        // defaults, unlimited concurrency, the explicit 2 MiB body
-        // limit, no background loops (intervals 0), the no-op meter.
+        // v0.5.0 (deployability): five AppState members at their
+        // NEUTRAL test posture — the session TTL defaults, unlimited
+        // concurrency, the explicit 2 MiB body limit, no background
+        // loops (intervals 0), the no-op meter. These are LITERALS in
+        // this harness, deliberately: the deployment's [embedded.*]
+        // knobs that flow-core forwards are the issuer-session ones
+        // below, not these.
         session_default_ttl_seconds: 300,
         session_max_ttl_seconds: 3600,
+        // The ONE config-backed knob this builder reads: D12's
+        // tx_code grinding lockout rides the [embedded.session]
+        // SessionCfg (per-environment tunable; the shipped default
+        // is 5 — our flows use fixed tx codes, so the counter never
+        // trips).
+        tx_code_max_attempts: config.session.tx_code_max_attempts,
         concurrency: std::sync::Arc::new(siros_issuer_service::concurrency::ConcurrencyGauge::new(
             0,
         )),

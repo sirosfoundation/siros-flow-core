@@ -31,6 +31,10 @@
 
 use std::sync::Arc;
 
+#[path = "common/mod.rs"]
+mod common;
+
+use common::{now_unix, signer_cert_chain, test_signer, PermitPdp};
 use serde_json::{json, Value};
 
 use siros_flow_core::bind::BindRegistry;
@@ -39,53 +43,6 @@ use siros_flow_service::store::MemoryFlowStore;
 use siros_flow_service::IssuerCoreClient;
 
 const ISSUER_BASE: &str = "http://127.0.0.1:8080";
-
-struct PermitPdp;
-
-#[async_trait::async_trait]
-impl siros_issuer_service::pdp::TrustPdp for PermitPdp {
-    async fn permit(
-        &self,
-        _query: &siros_issuer_core::trust::IssuanceTrustQuery,
-    ) -> siros_issuer_core::Result<()> {
-        Ok(())
-    }
-    async fn permit_presentation(
-        &self,
-        _query: &siros_verifier_core::trust::TrustQuery,
-    ) -> siros_issuer_core::Result<()> {
-        Ok(())
-    }
-    async fn permit_wallet_provider(
-        &self,
-        _query: &siros_issuer_core::trust::WalletProviderTrustQuery,
-    ) -> siros_issuer_core::Result<()> {
-        Ok(())
-    }
-}
-
-fn test_signer(kid: &str) -> (siros_issuer_core::signer::JwkSigner, jose_rs::jwk::Jwk) {
-    let mut jwk = jose_rs::jwk::generate_ec("P-256").expect("keygen");
-    jwk.alg = Some("ES256".to_owned());
-    jwk.kid = Some(kid.to_owned());
-    let signer = siros_issuer_core::signer::JwkSigner::new(jwk.clone()).expect("signer");
-    (signer, jwk)
-}
-
-fn signer_cert_chain(private: &jose_rs::jwk::Jwk) -> Vec<Vec<u8>> {
-    let d = private.d.as_deref().expect("private scalar");
-    let bytes = siros_issuer_core::sdjwt_issue::b64u_decode(d).expect("d is base64url");
-    let key = p256::ecdsa::SigningKey::from_slice(&bytes).expect("signing key");
-    use p256::pkcs8::EncodePrivateKey;
-    let pkcs8 = key.to_pkcs8_der().unwrap();
-    let kp = rcgen::KeyPair::from_pkcs8_der_and_sign_algo(
-        &rustls_pki_types::PrivatePkcs8KeyDer::from(pkcs8.as_bytes()),
-        &rcgen::PKCS_ECDSA_P256_SHA256,
-    )
-    .unwrap();
-    let params = rcgen::CertificateParams::new(vec!["flow.example.org".to_string()]).unwrap();
-    vec![params.self_signed(&kp).unwrap().der().to_vec()]
-}
 
 /// Spawn the flow service over a test-local definitions dir (the
 /// shipped `flows/` stays the reviewed business set; the carrier is
@@ -192,10 +149,6 @@ steps:
     )
     .unwrap();
     dir
-}
-
-fn now_unix() -> i64 {
-    siros_issuer_service::status::now_unix()
 }
 
 /// Read the request object + envelope facts a front-end consumes.
