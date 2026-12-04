@@ -214,6 +214,10 @@ async fn spawn_issuer(
         // their neutral test posture — the configured session TTL
         // defaults, unlimited concurrency, the explicit 2 MiB body
         // limit, no background loops (intervals 0), the no-op meter.
+        // The v0.6.0 member: D12's tx_code grinding lockout (the
+        // neutral default; 0 = the old unlimited posture — our
+        // flows use fixed tx codes, so the counter never trips).
+        tx_code_max_attempts: 5,
         session_default_ttl_seconds: 300,
         session_max_ttl_seconds: 3600,
         concurrency: std::sync::Arc::new(siros_issuer_service::concurrency::ConcurrencyGauge::new(

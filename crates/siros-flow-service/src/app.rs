@@ -476,8 +476,13 @@ async fn build_embedded_issuer(
         // their neutral test posture — the configured session TTL
         // defaults, unlimited concurrency, the explicit 2 MiB body
         // limit, no background loops (intervals 0), the no-op meter.
+        // The v0.6.0 line: the session TTL knobs, the in-flight gauge,
+        // the body limit, the task heartbeats, the metrics, and D12's
+        // tx_code grinding lockout (default 5; 0 = the old unlimited —
+        // our flows use fixed tx codes, so the counter never trips).
         session_default_ttl_seconds: 300,
         session_max_ttl_seconds: 3600,
+        tx_code_max_attempts: 5,
         concurrency: std::sync::Arc::new(siros_issuer_service::concurrency::ConcurrencyGauge::new(
             0,
         )),
