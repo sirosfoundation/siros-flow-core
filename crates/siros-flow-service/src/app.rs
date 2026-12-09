@@ -365,11 +365,19 @@ async fn build_embedded_issuer(
         ));
     }
     let hot_signing: Arc<siros_issuer_service::credentials::HotSigning> = {
-        let jwk = match &config.signing.jwk_path {
+        let jwk = match &config.signing.jwk_path.clone() {
             Some(path) => {
-                let text = std::fs::read_to_string(path).map_err(|e| {
-                    Error::configuration(format!("reading {}: {e}", path.display()))
-                })?;
+                // Async context: read the key file off the runtime
+                // thread (Sonar S2242) — the same parity-with-reload
+                // parse and the ES256 gate, just not blocking the
+                // reactor while doing it.
+                let text = tokio::task::spawn_blocking({
+                    let path = path.clone();
+                    move || std::fs::read_to_string(&path)
+                })
+                .await
+                .map_err(|e| Error::configuration(format!("reading {path:?}: {e}")))?
+                .map_err(|e| Error::configuration(format!("reading {path:?}: {e}")))?;
                 // JSON only, exactly what the reload re-reads.
                 let jwk: jose_rs::jwk::Jwk = serde_json::from_str(&text).map_err(|e| {
                     Error::configuration(format!(
