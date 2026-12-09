@@ -26,6 +26,11 @@ pub struct App {
     /// The embedded issuer's identifier when configured (for the
     /// readiness log; the issuer surface serves on the same router).
     pub embedded_issuer: Option<String>,
+    /// v0.7.0: the embedded signing set, when one is configured —
+    /// `main` wires its SIGHUP reload loop (issue #17: a registrar
+    /// re-issues the key files; a refused reload keeps the live
+    /// generation, a successful one swaps it atomically).
+    pub embedded_signing: Option<Arc<siros_issuer_service::credentials::HotSigning>>,
 }
 
 pub async fn build(config: &Config) -> Result<App> {
@@ -96,6 +101,7 @@ pub async fn build(config: &Config) -> Result<App> {
     // deployment tunes the whole session posture per-environment.
     let mut issuer_router: Option<axum::Router> = None;
     let mut embedded_issuer_identifier = None;
+    let mut embedded_signing: Option<Arc<siros_issuer_service::credentials::HotSigning>> = None;
     let mut embedded_catalog: Option<std::sync::Arc<siros_verifier_core::ts11::Catalog>> = None;
     if let Some(embedded) = &config.embedded {
         let identifier = siros_issuer_core::oid4vci::issuer_identifier(
@@ -114,7 +120,7 @@ pub async fn build(config: &Config) -> Result<App> {
                 "issuer.status_mode: status_service is configured but the mode is not service",
             ));
         }
-        let (router, issuer_state, local_list) =
+        let (router, issuer_state, local_list, hot_signing) =
             build_embedded_issuer(&embedded.issuer, &pdp, config, &status_mode).await?;
         // The catalog snapshot for the start-time validation (the
         // refresh task may swap the issuer's live copy; the validation
@@ -132,14 +138,17 @@ pub async fn build(config: &Config) -> Result<App> {
         // wallet's GET /lists/{id}).
         let mut merged = router;
         if let Some(list) = local_list {
-            let signer = issuer_state.signer.clone();
+            // v0.7.0: capture the HOT signing set (not a snapshot) so
+            // each GET takes a fresh one — a reloaded generation
+            // signs immediately, the retired key never lingers.
+            let signing = issuer_state.signing.clone();
             merged = merged.route(
                 format!("/lists/{}", list.id).as_str(),
                 axum::routing::get({
                     let list = list.clone();
                     move |headers: axum::http::HeaderMap| {
                         let list = list.clone();
-                        let signer = signer.clone();
+                        let signer = signing.snapshot().credential.clone();
                         async move { crate::local_status::serve_list(list, signer, headers).await }
                     }
                 }),
@@ -147,6 +156,7 @@ pub async fn build(config: &Config) -> Result<App> {
         }
         issuer_router = Some(merged);
         embedded_issuer_identifier = Some(identifier);
+        embedded_signing = Some(hot_signing);
     }
 
     // The issuer backend the issuance steps drive: the embedded
@@ -217,6 +227,7 @@ pub async fn build(config: &Config) -> Result<App> {
         router,
         state,
         embedded_issuer: embedded_issuer_identifier,
+        embedded_signing,
     })
 }
 
@@ -247,8 +258,8 @@ fn verifier_signing(config: &Config) -> Result<VerifierSigning> {
     ) {
         (Some(path), None) => {
             // The verifier role signs with ES256 (the adapter's
-            // sign_es256_raw): load_signing_key_file derives the alg
-            // from the key's own curve and gates it (issue #18).
+            // sign_es256_raw): the gate refuses anything stronger at
+            // load (issue #18) and stamps the RFC 7638 thumbprint.
             let mut jwk: jose_rs::jwk::Jwk = crate::keys::load_signing_key_file(path)
                 .map_err(|e| Error::configuration(e.to_string()))?;
             if jwk.kid.is_none() {
@@ -263,9 +274,10 @@ fn verifier_signing(config: &Config) -> Result<VerifierSigning> {
             )
         }
         (None, Some(path)) => {
-            // The family's PKCS#8 EC PEM (create-pki.sh's shape)
-            // — loaded into the same JWK. load_signing_key_file: the
-            // verifier role signs with ES256 (issue #18's gate).
+            // The family's PKCS#8 EC P-256 PEM (create-pki.sh's shape)
+            // — loaded into the same JWK. The verifier role signs with
+            // ES256 (the adapter's sign_es256_raw): the gate refuses
+            // anything stronger at load (issue #18).
             let jwk = crate::keys::load_signing_key_file(path)?;
             Arc::new(
                 siros_issuer_core::signer::JwkSigner::new(jwk)
@@ -301,10 +313,13 @@ fn verifier_signing(config: &Config) -> Result<VerifierSigning> {
 /// and router, sharing the flow's PDP. The flow's own integrator
 /// identity is registered into the client registry automatically —
 /// the issuance steps drive this issuer over its own backend API.
+/// The fourth member is the hot signing set (v0.7.0) for the SIGHUP
+/// reload loop the entry point wires.
 type EmbeddedIssuer = (
     axum::Router,
     Arc<siros_issuer_service::api::AppState>,
     Option<std::sync::Arc<crate::local_status::LocalStatusList>>,
+    Arc<siros_issuer_service::credentials::HotSigning>,
 );
 
 async fn build_embedded_issuer(
@@ -324,39 +339,102 @@ async fn build_embedded_issuer(
         .await
         .map_err(|e| Error::configuration(e.to_string()))?;
 
-    // The issuer's credential-signing key (its own identity — NOT the
-    // verifier role's key, the siros-verifier rule). The file may be
-    // the family's PKCS#8 PEM (create-pki.sh's shape) or JWK JSON —
-    // detected by the PEM header. load_signing_key_file: the embedded
-    // issuer signs with issuer-core's ES256-only Signer (issue #18's
-    // gate; #78 relaxes it when the trait goes algorithm-generic).
-    let mut jwk = match &config.signing.jwk_path {
-        Some(path) => crate::keys::load_signing_key_file(&path.display().to_string())?,
-        None => {
-            eprintln!(
-                "siros-flow-service: the embedded issuer has no signing.jwk_path: an ephemeral dev key signs its credentials; development only"
-            );
-            jose_rs::jwk::generate_ec("P-256")
-                .map_err(|e| Error::configuration(format!("keygen: {e}")))?
-        }
-    };
-    if jwk.alg.is_none() {
-        jwk.alg = Some("ES256".to_owned());
+    // The issuer's credential-signing hot-reload set (v0.7.0): the
+    // credential signer + chain load as ONE generation, re-read
+    // atomically on SIGHUP; a surface with nothing configured keeps
+    // its live signer over a reload (never rotates a key nobody
+    // re-issued). BOOT/RELOAD PARITY (the review's finds): the
+    // embedded [signing] config is JWK-JSON only — upstream reload
+    // re-reads with serde_json::from_str, so a PEM jwk_path would
+    // parse at boot (flow's loader) and refuse every reload. PEM
+    // and the metadata/request-encryption members are rejected at
+    // startup with a message naming the constraint; the chain rides
+    // DER exactly as upstream reload loads it (validated by the
+    // issuer when present, absent when not).
+    if config.signing.pkcs11.is_some() {
+        return Err(Error::configuration(
+            "issuer.embedded.signing: pkcs11 is not supported by the embedded posture (reload parity) — jwk JSON only",
+        ));
     }
-    if jwk.kid.is_none() {
-        jwk.kid = Some(
-            siros_issuer_service::auth::thumbprint(&jwk)
+    if config.signing.metadata_pkcs11.is_some()
+        || config.signing.metadata_jwk_path.is_some()
+        || config.signing.request_encryption_jwk_path.is_some()
+    {
+        return Err(Error::configuration(
+            "issuer.embedded.signing: the metadata and request-encryption members are not supported by the embedded posture (restart rotates them); configure only signing.jwk_path",
+        ));
+    }
+    let hot_signing: Arc<siros_issuer_service::credentials::HotSigning> = {
+        let jwk = match &config.signing.jwk_path.clone() {
+            Some(path) => {
+                // Async context: read the key file off the runtime
+                // thread (Sonar S2242) — the same parity-with-reload
+                // parse and the ES256 gate, just not blocking the
+                // reactor while doing it.
+                let text = tokio::task::spawn_blocking({
+                    let path = path.clone();
+                    move || std::fs::read_to_string(&path)
+                })
+                .await
+                .map_err(|e| Error::configuration(format!("reading {path:?}: {e}")))?
+                .map_err(|e| Error::configuration(format!("reading {path:?}: {e}")))?;
+                // JSON only, exactly what the reload re-reads.
+                let jwk: jose_rs::jwk::Jwk = serde_json::from_str(&text).map_err(|e| {
+                    Error::configuration(format!(
+                        "issuer.embedded.signing.jwk_path: JWK JSON only (reload parity): {e}"
+                    ))
+                })?;
+                // The label derives from the key's own curve and is
+                // gated (issue #18): the ES256-only signer refuses
+                // anything it cannot honor at load. The kid defaults
+                // to the RFC 7638 thumbprint when absent (the same
+                // derivation load_key_file performs).
+                let mut jwk = jwk;
+                jwk.alg = Some(crate::keys::derive_alg(&jwk, &path.display().to_string())?);
+                if jwk.kid.is_none() {
+                    jwk.kid = Some(
+                        siros_issuer_service::auth::thumbprint(&jwk)
+                            .map_err(|e| Error::configuration(e.to_string()))?,
+                    );
+                }
+                crate::keys::validate_signing_alg(&jwk, &path.display().to_string())?;
+                jwk
+            }
+            None => {
+                eprintln!(
+                    "siros-flow-service: the embedded issuer has no signing.jwk_path: an ephemeral dev key signs its credentials; development only"
+                );
+                let mut jwk = jose_rs::jwk::generate_ec("P-256")
+                    .map_err(|e| Error::configuration(format!("keygen: {e}")))?;
+                // The RFC 7638 thumbprint as the kid (the verifier
+                // refuses an SD-JWT with neither kid nor x5c).
+                jwk.kid = Some(
+                    siros_issuer_service::auth::thumbprint(&jwk)
+                        .map_err(|e| Error::configuration(e.to_string()))?,
+                );
+                jwk
+            }
+        };
+        let credential: Arc<dyn siros_issuer_core::signer::Signer> = Arc::new(
+            siros_issuer_core::signer::JwkSigner::new(jwk)
                 .map_err(|e| Error::configuration(e.to_string()))?,
         );
-    }
-    let signer = siros_issuer_core::signer::JwkSigner::new(jwk.clone())
-        .map_err(|e| Error::configuration(e.to_string()))?;
-    let issuer_signer: Arc<dyn siros_issuer_core::signer::Signer> = Arc::new(signer.clone());
-    let cert_chain_der = match &config.signing.cert_chain_path {
-        Some(path) => pem_chain_to_der(&path.display().to_string())?,
-        None => Vec::new(),
+        let credential_chain = match &config.signing.cert_chain_path {
+            Some(path) => pem_chain_to_der(&path.display().to_string())?,
+            None => Vec::new(),
+        };
+        siros_issuer_service::credentials::HotSigning::from_set(
+            siros_issuer_service::credentials::SigningSet {
+                credential,
+                credential_chain,
+                metadata: None,
+                request_encryption_jwk: None,
+                request_encryption_key: None,
+                previous_request_encryption_key: None,
+            },
+            &config.signing,
+        )
     };
-
     // The status allocator: the deployment's status service when
     // configured; the LOCAL in-process list when the mode asks for it
     // (the embedded default — fail-closed would mean no issuance);
@@ -365,14 +443,35 @@ async fn build_embedded_issuer(
     let allocator: Arc<dyn siros_issuer_service::status::StatusAllocator> = match &config
         .status_service
     {
-        Some(status_cfg) => Arc::new(siros_issuer_service::status::SirosStatusClient::new(
-            Url::parse(&status_cfg.as_url)
-                .map_err(|e| Error::configuration(format!("status_service.as_url: {e}")))?,
-            Url::parse(&status_cfg.ingestion_url)
-                .map_err(|e| Error::configuration(format!("status_service.ingestion_url: {e}")))?,
-            Arc::new(signer),
-            config.issuer.url.clone(),
-        )),
+        Some(status_cfg) => {
+            // v0.10.0: the status-service token surface is
+            // configurable. The assertion signer is the dedicated
+            // key when configured, else rides the hot signing
+            // generation (the CredentialSignerProxy).
+            status_cfg
+                .validate()
+                .map_err(|e| Error::configuration(e.to_string()))?;
+            let assertion_signer: Arc<dyn siros_issuer_core::signer::Signer> =
+                match &status_cfg.assertion_jwk_path {
+                    Some(key_path) => Arc::new(
+                        siros_issuer_core::signer::JwkSigner::new(
+                            crate::keys::load_signing_key_file(&key_path.display().to_string())?,
+                        )
+                        .map_err(|e| Error::configuration(e.to_string()))?,
+                    ),
+                    None => Arc::new(crate::snapshot_signer::AssertionSnapshotSigner::new(
+                        hot_signing.clone(),
+                    )),
+                };
+            Arc::new(
+                siros_issuer_service::status::SirosStatusClient::from_config(
+                    status_cfg,
+                    assertion_signer,
+                    config.issuer.url.clone(),
+                )
+                .map_err(|e| Error::configuration(e.to_string()))?,
+            )
+        }
         None if status_mode == "local" => {
             // The in-process list: one shared list, random indices —
             // dev/staging posture, the conformance fixtures'
@@ -409,11 +508,8 @@ async fn build_embedded_issuer(
         .unwrap_or_else(|| "https://flow.siros.org/".to_owned());
     if let Some(key_path) = &flow_config.issuer.integrator_key_path {
         // The family's key shape accepted: PKCS#8 EC P-256 PEM (detected
-        // by the header) or JWK JSON — one loader, the same shapes the
-        // verifier signing and token-plugin configs take.
-        // The client registry's integrator key is a SIGNING key (the RFC
-        // 7523 assertion issuer_client signs with it): the ES256 gate
-        // applies here too (issue #18).
+        // The integrator key signs backend assertions (ES256 via
+        // sign_jwt): the same ES256 gate (issue #18).
         let jwk: jose_rs::jwk::Jwk = crate::keys::load_signing_key_file(key_path)?;
         let public = jwk.to_public_jwk();
         let jwk_value = serde_json::to_value(&public)
@@ -448,8 +544,11 @@ async fn build_embedded_issuer(
         endpoint_paths: siros_issuer_core::oid4vci::EndpointPaths::default(),
         deferred_interval_seconds: 5,
         auxiliary_data_plans: BTreeMap::new(),
-        request_encryption_key: None,
-        cert_chain_der,
+        // v0.9.0: the commitment store (the in-process default).
+        commitments: Arc::new(siros_issuer_service::commitments::MemoryCommitments::new()),
+        // v0.7.0: the four signing members collapsed into one
+        // hot-reloadable generation.
+        signing: hot_signing.clone(),
         attestation: Arc::new(siros_issuer_service::client_auth::WildcardRulesPolicy::new(
             Vec::new(),
         )),
@@ -474,11 +573,6 @@ async fn build_embedded_issuer(
         // display content and a deployment opts in. The knob only ever
         // ADDS members around the auxiliary-data carrier; it never
         // gates the openings.
-        // Issue #52 (issuer-core's separate metadata signer): None — the
-        // embedded issuer signs its metadata with the attestation key,
-        // exactly as before; a flow deployment whose trust framework
-        // lists the metadata signer apart opts in via its own config.
-        metadata_signer: None,
         // v0.5.0 (deployability): five AppState members at their
         // NEUTRAL test posture — the session TTL defaults, unlimited
         // concurrency, the explicit 2 MiB body limit, no background
@@ -508,7 +602,6 @@ async fn build_embedded_issuer(
         // gets them when the flow config grows an issuer-policy
         // passthrough. Absent by default is the issuer's own posture.
         disclosure_policies: BTreeMap::new(),
-        signer: issuer_signer,
         vault: Arc::new(
             siros_issuer_service::vault::Vault::new()
                 .map_err(|e| Error::configuration(e.to_string()))?,
@@ -532,5 +625,6 @@ async fn build_embedded_issuer(
         siros_issuer_service::api::router((*state).clone()),
         state,
         local_list,
+        hot_signing,
     ))
 }

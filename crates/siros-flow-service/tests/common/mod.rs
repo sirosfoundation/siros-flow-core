@@ -102,7 +102,6 @@ pub fn issuer_app_state(
         refresh_token: None,
         response_encryption_required,
         emit_credential_metadata_on_response: false,
-        metadata_signer: None,
         // v0.5.0 (deployability): the neutral test posture — the
         // shipped session TTL defaults, unlimited concurrency, the
         // explicit 2 MiB body limit, no background loops (intervals
@@ -121,14 +120,25 @@ pub fn issuer_app_state(
         endpoint_paths: siros_issuer_core::oid4vci::EndpointPaths::default(),
         deferred_interval_seconds: 5,
         auxiliary_data_plans: Default::default(),
-        request_encryption_key: None,
-        cert_chain_der,
+        // v0.9.0: the commitment store (in-process default).
+        commitments: Arc::new(siros_issuer_service::commitments::MemoryCommitments::new()),
+        // v0.7.0: the four signing members are ONE hot-reload set.
+        signing: siros_issuer_service::credentials::HotSigning::from_set(
+            siros_issuer_service::credentials::SigningSet {
+                credential: Arc::new(signer),
+                credential_chain: cert_chain_der,
+                metadata: None,
+                request_encryption_jwk: None,
+                request_encryption_key: None,
+                previous_request_encryption_key: None,
+            },
+            &siros_issuer_service::config::SigningCfg::default(),
+        ),
         attestation: Arc::new(siros_issuer_service::client_auth::WildcardRulesPolicy::new(
             Vec::new(),
         )),
         wallet_attestation: None,
         pre_auth_binding: None,
-        signer: Arc::new(signer),
         vault: Arc::new(siros_issuer_service::vault::Vault::new().unwrap()),
         pdp,
         allocator,

@@ -54,7 +54,7 @@ pub fn pkcs8_pem_jwk(text: &str, path: &str) -> Result<jose_rs::jwk::Jwk> {
 /// own; which member the signing surfaces honor is the gate's
 /// call). A label that contradicts the curve is refused, not
 /// relabelled (issue #18: the label must be the key's own).
-fn derive_alg(jwk: &jose_rs::jwk::Jwk, path: &str) -> Result<String> {
+pub fn derive_alg(jwk: &jose_rs::jwk::Jwk, path: &str) -> Result<String> {
     let derived = match (jwk.kty.as_str(), jwk.crv.as_deref()) {
         ("EC", Some("P-256")) => "ES256",
         ("EC", Some("P-384")) => "ES384",
@@ -114,6 +114,30 @@ pub fn load_key_file(path: &str) -> Result<jose_rs::jwk::Jwk> {
         jwk.kid = Some(kid);
     }
     Ok(jwk)
+}
+
+/// A SIGNING key FILE: `load_key_file` plus the signing-surface
+/// support gate (issue #18) — a key whose algorithm the ES256-only
+/// signing paths cannot honor (everything but ES256 today, until
+/// issuer-core #78) refuses at load, naming both.
+/// Validate a SIGNING key's algorithm WITHOUT loading a file — the
+/// path `app.rs`'s embedded signing builder takes so the boot's
+/// JSON parse and the ES256 gate read identically (issue #18's
+/// gate; `load_signing_key_file` is the file-loading wrapper).
+pub fn validate_signing_alg(jwk: &jose_rs::jwk::Jwk, source: &str) -> Result<()> {
+    let Some(alg) = jwk.alg.as_deref() else {
+        return Err(Error::configuration(format!(
+            "{source}: a signing key needs its alg label"
+        )));
+    };
+    if !SUPPORTED_SIGNING_ALGS.contains(&alg) {
+        return Err(Error::configuration(format!(
+            "{source}: a {alg} signing key is not supported (the signing surfaces are {} \
+             until issuer-core #78 makes the signer algorithm-generic)",
+            SUPPORTED_SIGNING_ALGS.join("/")
+        )));
+    }
+    Ok(())
 }
 
 /// A SIGNING key FILE: `load_key_file` plus the signing-surface

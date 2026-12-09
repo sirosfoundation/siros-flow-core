@@ -66,6 +66,40 @@ async fn run(config: Config) -> Result<()> {
     let listener = tokio::net::TcpListener::bind(&bind)
         .await
         .map_err(|e| Error::configuration(format!("binding {bind}: {e}")))?;
+
+    // v0.7.0 (issue #17): SIGHUP hot-reloads the embedded signing
+    // set. A registrar (WRPAC-style) re-issues the key files; a
+    // refused reload logs and keeps the live generation (never a
+    // half-loaded set), a successful one swaps it atomically.
+    // v0.7.0 (issue #17): SIGHUP hot-reloads the embedded signing
+    // set. The handler installs HERE — synchronously, before the
+    // readiness log below — so a registrar reacting to readiness can
+    // never race the default action (terminate). A refused reload
+    // logs and keeps the live generation (never a half-loaded set).
+    if let Some(hot) = app.embedded_signing.clone() {
+        let mut sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
+            .map_err(|e| Error::configuration(format!("installing the SIGHUP handler: {e}")))?;
+        tokio::spawn(async move {
+            loop {
+                if sighup.recv().await.is_none() {
+                    break;
+                }
+                match hot.reload() {
+                    Ok(()) => {
+                        eprintln!(
+                            "siros-flow-service: signing set reloaded (the registrar's re-issue is live)"
+                        );
+                    }
+                    Err(e) => {
+                        eprintln!(
+                            "siros-flow-service: signing set reload refused — the live generation stands: {e}"
+                        );
+                    }
+                }
+            }
+        });
+    }
+
     match app.embedded_issuer {
         Some(identifier) => eprintln!(
             "siros-flow-service: listening on {bind} — {} flows, issuer {identifier} (embedded)",
