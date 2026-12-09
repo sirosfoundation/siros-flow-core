@@ -54,7 +54,7 @@ pub fn pkcs8_pem_jwk(text: &str, path: &str) -> Result<jose_rs::jwk::Jwk> {
 /// own; which member the signing surfaces honor is the gate's
 /// call). A label that contradicts the curve is refused, not
 /// relabelled (issue #18: the label must be the key's own).
-fn derive_alg(jwk: &jose_rs::jwk::Jwk, path: &str) -> Result<String> {
+pub fn derive_alg(jwk: &jose_rs::jwk::Jwk, path: &str) -> Result<String> {
     let derived = match (jwk.kty.as_str(), jwk.crv.as_deref()) {
         ("EC", Some("P-256")) => "ES256",
         ("EC", Some("P-384")) => "ES384",

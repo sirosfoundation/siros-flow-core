@@ -376,8 +376,19 @@ async fn build_embedded_issuer(
                         "issuer.embedded.signing.jwk_path: JWK JSON only (reload parity): {e}"
                     ))
                 })?;
-                // The alg gate (issue #18): the ES256-only signer
-                // refuses anything it cannot honor at load.
+                // The label derives from the key's own curve and is
+                // gated (issue #18): the ES256-only signer refuses
+                // anything it cannot honor at load. The kid defaults
+                // to the RFC 7638 thumbprint when absent (the same
+                // derivation load_key_file performs).
+                let mut jwk = jwk;
+                jwk.alg = Some(crate::keys::derive_alg(&jwk, &path.display().to_string())?);
+                if jwk.kid.is_none() {
+                    jwk.kid = Some(
+                        siros_issuer_service::auth::thumbprint(&jwk)
+                            .map_err(|e| Error::configuration(e.to_string()))?,
+                    );
+                }
                 crate::keys::validate_signing_alg(&jwk, &path.display().to_string())?;
                 jwk
             }
