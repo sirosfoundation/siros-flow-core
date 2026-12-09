@@ -112,3 +112,16 @@ fn a_public_load_refuses_private_material() {
     let error = load_public_key_file(&path).unwrap_err();
     assert!(error.message.contains("private material"), "{error}");
 }
+
+#[test]
+fn an_rsa_key_with_a_bogus_alg_refuses() {
+    // An RSA key labelled ES256 (a nonsense pairing) refuses —
+    // never a silent RS256 default that would let it through the
+    // ES256 signing gate (the review's find).
+    let mut key = jose_rs::jwk::generate_rsa(2048).unwrap();
+    key.alg = Some("ES256".to_owned());
+    let path = temp_key_file("rsa-mislabeled", &serde_json::to_string(&key).unwrap());
+    let error = load_key_file(&path).unwrap_err();
+    assert!(error.message.contains("RSA family"), "{error}");
+    assert!(error.message.contains("ES256"), "{error}");
+}

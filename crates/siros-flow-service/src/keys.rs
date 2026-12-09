@@ -60,19 +60,20 @@ fn derive_alg(jwk: &jose_rs::jwk::Jwk, path: &str) -> Result<String> {
         ("EC", Some("P-384")) => "ES384",
         ("EC", Some("P-521")) => "ES512",
         ("OKP", Some("Ed25519" | "Ed448")) => "EdDSA",
-        // RSA keys carry no crv; the family label rides `alg`, and
-        // anything outside the six supported RSA JWS names refuses.
+        // RSA keys carry no crv; the family label rides `alg`. An
+        // explicit alg outside the six supported RSA JWS names (say
+        // ES256 on an RSA key) refuses -- never a silent default,
+        // which would let an incompatible key through the gates
+        // (the review's find).
         ("RSA", _) => {
             return match jwk.alg.as_deref() {
-                Some(alg)
-                    if matches!(
-                        alg,
-                        "RS256" | "RS384" | "RS512" | "PS256" | "PS384" | "PS512"
-                    ) =>
-                {
+                Some(alg @ ("RS256" | "RS384" | "RS512" | "PS256" | "PS384" | "PS512")) => {
                     Ok(alg.to_owned())
                 }
-                _ => Ok("RS256".to_owned()),
+                Some(alg) => Err(Error::configuration(format!(
+                    "{path}: an RSA key with alg {alg:?} carries no supported label (the RSA family is RS*/PS*)"
+                ))),
+                None => Ok("RS256".to_owned()),
             }
         }
         _ => {
