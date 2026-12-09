@@ -340,69 +340,82 @@ async fn build_embedded_issuer(
         .map_err(|e| Error::configuration(e.to_string()))?;
 
     // The issuer's credential-signing hot-reload set (v0.7.0): the
-    // credential signer + chain + metadata signer + request-encryption
-    // key load as ONE generation, re-read atomically on SIGHUP; a
-    // surface with nothing configured keeps its live signer over a
-    // reload (never rotates a key nobody re-issued). The family's
-    // PKCS#8 PEM (any supported curve, issue #18's derived alg
-    // labelling) or JWK JSON shape is preserved via from_set; the
-    // absent chain keeps today's unvalidated-when-absent posture.
+    // credential signer + chain load as ONE generation, re-read
+    // atomically on SIGHUP; a surface with nothing configured keeps
+    // its live signer over a reload (never rotates a key nobody
+    // re-issued). BOOT/RELOAD PARITY (the review's finds): the
+    // embedded [signing] config is JWK-JSON only — upstream reload
+    // re-reads with serde_json::from_str, so a PEM jwk_path would
+    // parse at boot (flow's loader) and refuse every reload. PEM
+    // and the metadata/request-encryption members are rejected at
+    // startup with a message naming the constraint; the chain rides
+    // DER exactly as upstream reload loads it (validated by the
+    // issuer when present, absent when not).
+    if config.signing.pkcs11.is_some() {
+        return Err(Error::configuration(
+            "issuer.embedded.signing: pkcs11 is not supported by the embedded posture (reload parity) — jwk JSON only",
+        ));
+    }
+    if config.signing.metadata_pkcs11.is_some()
+        || config.signing.metadata_jwk_path.is_some()
+        || config.signing.request_encryption_jwk_path.is_some()
+    {
+        return Err(Error::configuration(
+            "issuer.embedded.signing: the metadata and request-encryption members are not supported by the embedded posture (restart rotates them); configure only signing.jwk_path",
+        ));
+    }
     let hot_signing: Arc<siros_issuer_service::credentials::HotSigning> = {
-        let (set, cfg) = match &config.signing.jwk_path {
+        let jwk = match &config.signing.jwk_path {
             Some(path) => {
-                let jwk = crate::keys::load_signing_key_file(&path.display().to_string())?;
-                let chain: Option<std::path::PathBuf> = config.signing.cert_chain_path.clone();
-                (
-                    siros_issuer_service::credentials::SigningSet {
-                        credential: Arc::new(
-                            siros_issuer_core::signer::JwkSigner::new(jwk)
-                                .map_err(|e| Error::configuration(e.to_string()))?,
-                        ),
-                        credential_chain: match &chain {
-                            Some(chain_path) => {
-                                pem_chain_to_der(&chain_path.display().to_string())?
-                            }
-                            None => Vec::new(),
-                        },
-                        metadata: None,
-                        request_encryption_jwk: None,
-                        request_encryption_key: None,
-                        previous_request_encryption_key: None,
-                    },
-                    config.signing.clone(),
-                )
+                let text = std::fs::read_to_string(path).map_err(|e| {
+                    Error::configuration(format!("reading {}: {e}", path.display()))
+                })?;
+                // JSON only, exactly what the reload re-reads.
+                let jwk: jose_rs::jwk::Jwk = serde_json::from_str(&text).map_err(|e| {
+                    Error::configuration(format!(
+                        "issuer.embedded.signing.jwk_path: JWK JSON only (reload parity): {e}"
+                    ))
+                })?;
+                // The alg gate (issue #18): the ES256-only signer
+                // refuses anything it cannot honor at load.
+                crate::keys::validate_signing_alg(&jwk, &path.display().to_string())?;
+                jwk
             }
             None => {
                 eprintln!(
                     "siros-flow-service: the embedded issuer has no signing.jwk_path: an ephemeral dev key signs its credentials; development only"
                 );
-                // The RFC 7638 thumbprint as the kid (the verifier
-                // refuses an SD-JWT with neither kid nor x5c).
                 let mut jwk = jose_rs::jwk::generate_ec("P-256")
                     .map_err(|e| Error::configuration(format!("keygen: {e}")))?;
+                // The RFC 7638 thumbprint as the kid (the verifier
+                // refuses an SD-JWT with neither kid nor x5c).
                 jwk.kid = Some(
                     siros_issuer_service::auth::thumbprint(&jwk)
                         .map_err(|e| Error::configuration(e.to_string()))?,
                 );
-                (
-                    siros_issuer_service::credentials::SigningSet {
-                        credential: Arc::new(
-                            siros_issuer_core::signer::JwkSigner::new(jwk)
-                                .map_err(|e| Error::configuration(e.to_string()))?,
-                        ),
-                        credential_chain: Vec::new(),
-                        metadata: None,
-                        request_encryption_jwk: None,
-                        request_encryption_key: None,
-                        previous_request_encryption_key: None,
-                    },
-                    config.signing.clone(),
-                )
+                jwk
             }
         };
-        siros_issuer_service::credentials::HotSigning::from_set(set, &cfg)
+        let credential: Arc<dyn siros_issuer_core::signer::Signer> = Arc::new(
+            siros_issuer_core::signer::JwkSigner::new(jwk)
+                .map_err(|e| Error::configuration(e.to_string()))?,
+        );
+        let credential_chain = match &config.signing.cert_chain_path {
+            Some(path) => pem_chain_to_der(&path.display().to_string())?,
+            None => Vec::new(),
+        };
+        siros_issuer_service::credentials::HotSigning::from_set(
+            siros_issuer_service::credentials::SigningSet {
+                credential,
+                credential_chain,
+                metadata: None,
+                request_encryption_jwk: None,
+                request_encryption_key: None,
+                previous_request_encryption_key: None,
+            },
+            &config.signing,
+        )
     };
-    // (from_set returns Arc<HotSigning> — the field assignment handles it.)
     // The status allocator: the deployment's status service when
     // configured; the LOCAL in-process list when the mode asks for it
     // (the embedded default — fail-closed would mean no issuance);
