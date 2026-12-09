@@ -63,9 +63,10 @@ impl IssuerCoreClient {
         integrator_id: String,
         key_path: &str,
     ) -> Result<Self> {
-        // The family's key shapes, one loader (PKCS#8 EC P-256 PEM
-        // detected by the header, or JWK JSON).
-        let key: jose_rs::jwk::Jwk = crate::keys::load_key_file(key_path)?;
+        // The integrator key signs the backend assertion (sign_jwt,
+        // ES256): the same gate as the other signing surfaces
+        // (issue #18).
+        let key: jose_rs::jwk::Jwk = crate::keys::load_signing_key_file(key_path)?;
         Ok(Self {
             http: reqwest::Client::new(),
             backend,
