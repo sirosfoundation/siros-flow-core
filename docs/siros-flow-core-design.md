@@ -962,6 +962,32 @@ Carried up from issuer-core, unchanged in spirit:
   config option (§4.3), but in-process is the reference: fewer hops for
   sealed data, single trust boundary.
 
+### 12.1 The embedded signing posture (issue #17's re-pin, added 2026-12-09)
+
+The embedded issuer's signing material loads as ONE hot-reloadable set
+(`signing: Arc<HotSigning>` — issue #17), swapped atomically on
+SIGHUP with the previous generation retained on a refused reload.
+The **boot/reload parity rule**: the embedded `[signing]` config is
+JWK-JSON only — upstream reloads re-read with `serde_json::from_str`,
+so a PEM `jwk_path` that parses at boot (flow-core's own loader)
+would refuse *every* reload. PEM, `pkcs11`, `metadata_*` and
+`request_encryption_jwk_path` are therefore **rejected at startup**
+with a message naming the constraint: a deployment wanting those
+members restarts (they rotate there), and the boot's parse + ES256
+gate (`keys::validate_signing_alg` — issue #18) is exactly the
+reload's. The status-client's assertion signer
+(`snapshot_signer::AssertionSnapshotSigner`) pins one snapshot per
+assertion window — `public_jwk()` holds the generation, the signing
+call consumes it — so a SIGHUP between the assertion's halves
+cannot mix generations. Across *concurrent* assertions the window is
+one-generation-wide rather than zero (closing it fully needs an
+upstream hook; [siros-issuer-core
+#78](https://github.com/sirosfoundation/siros-issuer-core/issues/78)
+is the natural place); flow deployments run one status client per
+process on a path that allocates a handful of tokens per minute, so
+the residual window is theoretical there. Recorded here rather than
+fixed in a comment, per the family's doc rule.
+
 ---
 
 ## 13. Phasing (proposal)
