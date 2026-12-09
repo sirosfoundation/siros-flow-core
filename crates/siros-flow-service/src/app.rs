@@ -246,13 +246,11 @@ fn verifier_signing(config: &Config) -> Result<VerifierSigning> {
         &config.signing.pem_path,
     ) {
         (Some(path), None) => {
-            let text = std::fs::read_to_string(path)
-                .map_err(|e| Error::configuration(format!("reading {path}: {e}")))?;
-            let mut jwk: jose_rs::jwk::Jwk = serde_json::from_str(&text)
-                .map_err(|e| Error::configuration(format!("parsing {path}: {e}")))?;
-            if jwk.alg.is_none() {
-                jwk.alg = Some("ES256".to_owned());
-            }
+            // The verifier role signs with ES256 (the adapter's
+            // sign_es256_raw): load_signing_key_file derives the alg
+            // from the key's own curve and gates it (issue #18).
+            let mut jwk: jose_rs::jwk::Jwk = crate::keys::load_signing_key_file(path)
+                .map_err(|e| Error::configuration(e.to_string()))?;
             if jwk.kid.is_none() {
                 jwk.kid = Some(
                     siros_issuer_service::auth::thumbprint(&jwk)
@@ -265,9 +263,10 @@ fn verifier_signing(config: &Config) -> Result<VerifierSigning> {
             )
         }
         (None, Some(path)) => {
-            // The family's PKCS#8 EC P-256 PEM (create-pki.sh's shape)
-            // — loaded into the same JWK.
-            let jwk = crate::keys::load_key_file(path)?;
+            // The family's PKCS#8 EC PEM (create-pki.sh's shape)
+            // — loaded into the same JWK. load_signing_key_file: the
+            // verifier role signs with ES256 (issue #18's gate).
+            let jwk = crate::keys::load_signing_key_file(path)?;
             Arc::new(
                 siros_issuer_core::signer::JwkSigner::new(jwk)
                     .map_err(|e| Error::configuration(e.to_string()))?,
@@ -328,9 +327,11 @@ async fn build_embedded_issuer(
     // The issuer's credential-signing key (its own identity — NOT the
     // verifier role's key, the siros-verifier rule). The file may be
     // the family's PKCS#8 PEM (create-pki.sh's shape) or JWK JSON —
-    // detected by the PEM header.
+    // detected by the PEM header. load_signing_key_file: the embedded
+    // issuer signs with issuer-core's ES256-only Signer (issue #18's
+    // gate; #78 relaxes it when the trait goes algorithm-generic).
     let mut jwk = match &config.signing.jwk_path {
-        Some(path) => crate::keys::load_key_file(&path.display().to_string())?,
+        Some(path) => crate::keys::load_signing_key_file(&path.display().to_string())?,
         None => {
             eprintln!(
                 "siros-flow-service: the embedded issuer has no signing.jwk_path: an ephemeral dev key signs its credentials; development only"
@@ -410,7 +411,10 @@ async fn build_embedded_issuer(
         // The family's key shape accepted: PKCS#8 EC P-256 PEM (detected
         // by the header) or JWK JSON — one loader, the same shapes the
         // verifier signing and token-plugin configs take.
-        let jwk: jose_rs::jwk::Jwk = crate::keys::load_key_file(key_path)?;
+        // The client registry's integrator key is a SIGNING key (the RFC
+        // 7523 assertion issuer_client signs with it): the ES256 gate
+        // applies here too (issue #18).
+        let jwk: jose_rs::jwk::Jwk = crate::keys::load_signing_key_file(key_path)?;
         let public = jwk.to_public_jwk();
         let jwk_value = serde_json::to_value(&public)
             .map_err(|e| Error::configuration(format!("the integrator key: {e}")))?;

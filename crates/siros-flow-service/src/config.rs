@@ -144,12 +144,16 @@ pub struct DefinitionsCfg {
 #[serde(deny_unknown_fields)]
 pub struct SigningCfg {
     /// The JWK that signs OID4VP request objects (the verifier role).
-    /// Absent ⇒ an ephemeral dev key (restarts rotate it; development
+    /// ES256-only today: the label is derived from the key's curve
+    /// (issue #18) and anything beyond ES256 refuses at load until
+    /// issuer-core #78 makes the Signer algorithm-generic. Absent ⇒
+    /// an ephemeral dev key (restarts rotate it; development
     /// only — the same warning the issuer gives).
     pub jwk_path: Option<String>,
-    /// The family's key shape instead: a PKCS#8 EC P-256 PEM
-    /// (fixtures/vc-pki/verifier-style, created by create-pki.sh) —
-    /// loaded into the same JWK. Exactly one of jwk_path / pem_path.
+    /// The family's key shape instead: a PKCS#8 EC PEM
+    /// (fixtures/vc-pki/verifier-style, created by create-pki.sh —
+    /// any supported curve; the curve's own alg label rides the JWK)
+    /// — loaded into the same JWK. Exactly one of jwk_path / pem_path.
     pub pem_path: Option<String>,
     /// The verifier role's certificate chain (PEM, leaf first): the
     /// request object's x5c. The wallet/PDP trust the request-signing
