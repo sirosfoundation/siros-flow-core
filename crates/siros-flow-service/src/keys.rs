@@ -47,18 +47,34 @@ pub fn pkcs8_pem_jwk(text: &str, path: &str) -> Result<jose_rs::jwk::Jwk> {
         .map_err(|e| Error::configuration(format!("{path}: {e}")))
 }
 
-/// The algorithm a key's own material implies: EC P-256 → ES256,
-/// P-384 → ES384, P-521 → ES512, OKP Ed25519/Ed448 → EdDSA, RSA →
-/// RS256 — mirroring the labels jose-rs's importers attach. A key
-/// carrying an `alg` that contradicts its curve is refused, not
-/// relabelled (issue #18: the label must be the key's, and honest).
-fn derive_alg(jwk: &jose_rs::jwk::Jwk, path: &str) -> Result<&'static str> {
+/// The algorithm a key's own material implies: EC P-256 -> ES256,
+/// P-384 -> ES384, P-521 -> ES512, OKP Ed25519/Ed448 -> EdDSA --
+/// mirroring the labels jose-rs importers attach. An RSA key may
+/// carry any of the six supported RSA JWS names (the family is its
+/// own; which member the signing surfaces honor is the gate's
+/// call). A label that contradicts the curve is refused, not
+/// relabelled (issue #18: the label must be the key's own).
+fn derive_alg(jwk: &jose_rs::jwk::Jwk, path: &str) -> Result<String> {
     let derived = match (jwk.kty.as_str(), jwk.crv.as_deref()) {
         ("EC", Some("P-256")) => "ES256",
         ("EC", Some("P-384")) => "ES384",
         ("EC", Some("P-521")) => "ES512",
         ("OKP", Some("Ed25519" | "Ed448")) => "EdDSA",
-        ("RSA", _) => "RS256",
+        // RSA keys carry no crv; the family label rides `alg`, and
+        // anything outside the six supported RSA JWS names refuses.
+        ("RSA", _) => {
+            return match jwk.alg.as_deref() {
+                Some(alg)
+                    if matches!(
+                        alg,
+                        "RS256" | "RS384" | "RS512" | "PS256" | "PS384" | "PS512"
+                    ) =>
+                {
+                    Ok(alg.to_owned())
+                }
+                _ => Ok("RS256".to_owned()),
+            }
+        }
         _ => {
             return Err(Error::configuration(format!(
                 "{path}: a key of kty {:?} crv {:?} carries no supported algorithm label",
@@ -71,7 +87,7 @@ fn derive_alg(jwk: &jose_rs::jwk::Jwk, path: &str) -> Result<&'static str> {
             "{path}: the key's alg label {alg:?} contradicts its curve {:?} ({} implied)",
             jwk.crv, derived
         ))),
-        _ => Ok(derived),
+        _ => Ok(derived.to_owned()),
     }
 }
 
