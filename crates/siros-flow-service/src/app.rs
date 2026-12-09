@@ -376,8 +376,14 @@ async fn build_embedded_issuer(
                 eprintln!(
                     "siros-flow-service: the embedded issuer has no signing.jwk_path: an ephemeral dev key signs its credentials; development only"
                 );
-                let jwk = jose_rs::jwk::generate_ec("P-256")
+                // The RFC 7638 thumbprint as the kid (the verifier
+                // refuses an SD-JWT with neither kid nor x5c).
+                let mut jwk = jose_rs::jwk::generate_ec("P-256")
                     .map_err(|e| Error::configuration(format!("keygen: {e}")))?;
+                jwk.kid = Some(
+                    siros_issuer_service::auth::thumbprint(&jwk)
+                        .map_err(|e| Error::configuration(e.to_string()))?,
+                );
                 (
                     siros_issuer_service::credentials::SigningSet {
                         credential: Arc::new(
@@ -421,7 +427,7 @@ async fn build_embedded_issuer(
                         )
                         .map_err(|e| Error::configuration(e.to_string()))?,
                     ),
-                    None => Arc::new(siros_issuer_service::credentials::CredentialSignerProxy(
+                    None => Arc::new(crate::snapshot_signer::AssertionSnapshotSigner::new(
                         hot_signing.clone(),
                     )),
                 };

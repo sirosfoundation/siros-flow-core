@@ -26,6 +26,7 @@ pub mod keys;
 pub mod local_status;
 pub mod plugins;
 pub mod presentation;
+pub mod snapshot_signer;
 pub mod state;
 pub mod store;
 

@@ -71,12 +71,19 @@ async fn run(config: Config) -> Result<()> {
     // set. A registrar (WRPAC-style) re-issues the key files; a
     // refused reload logs and keeps the live generation (never a
     // half-loaded set), a successful one swaps it atomically.
+    // v0.7.0 (issue #17): SIGHUP hot-reloads the embedded signing
+    // set. The handler installs HERE — synchronously, before the
+    // readiness log below — so a registrar reacting to readiness can
+    // never race the default action (terminate). A refused reload
+    // logs and keeps the live generation (never a half-loaded set).
     if let Some(hot) = app.embedded_signing.clone() {
+        let mut sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
+            .map_err(|e| Error::configuration(format!("installing the SIGHUP handler: {e}")))?;
         tokio::spawn(async move {
-            let mut sighup = tokio::signal::unix::signal(tokio::signal::unix::SignalKind::hangup())
-                .expect("installing the SIGHUP handler");
             loop {
-                sighup.recv().await;
+                if sighup.recv().await.is_none() {
+                    break;
+                }
                 match hot.reload() {
                     Ok(()) => {
                         eprintln!(
