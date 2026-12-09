@@ -1005,6 +1005,7 @@ jwk_path = "{issuer_key_path}"
         router,
         state: app_state,
         embedded_issuer: _,
+        embedded_signing: _,
     } = app;
     drop(router);
     let recording = RecordingStore::wrap(

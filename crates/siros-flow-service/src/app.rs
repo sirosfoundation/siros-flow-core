@@ -26,6 +26,11 @@ pub struct App {
     /// The embedded issuer's identifier when configured (for the
     /// readiness log; the issuer surface serves on the same router).
     pub embedded_issuer: Option<String>,
+    /// v0.7.0: the embedded signing set, when one is configured —
+    /// `main` wires its SIGHUP reload loop (issue #17: a registrar
+    /// re-issues the key files; a refused reload keeps the live
+    /// generation, a successful one swaps it atomically).
+    pub embedded_signing: Option<Arc<siros_issuer_service::credentials::HotSigning>>,
 }
 
 pub async fn build(config: &Config) -> Result<App> {
@@ -96,6 +101,7 @@ pub async fn build(config: &Config) -> Result<App> {
     // deployment tunes the whole session posture per-environment.
     let mut issuer_router: Option<axum::Router> = None;
     let mut embedded_issuer_identifier = None;
+    let mut embedded_signing: Option<Arc<siros_issuer_service::credentials::HotSigning>> = None;
     let mut embedded_catalog: Option<std::sync::Arc<siros_verifier_core::ts11::Catalog>> = None;
     if let Some(embedded) = &config.embedded {
         let identifier = siros_issuer_core::oid4vci::issuer_identifier(
@@ -114,7 +120,7 @@ pub async fn build(config: &Config) -> Result<App> {
                 "issuer.status_mode: status_service is configured but the mode is not service",
             ));
         }
-        let (router, issuer_state, local_list) =
+        let (router, issuer_state, local_list, hot_signing) =
             build_embedded_issuer(&embedded.issuer, &pdp, config, &status_mode).await?;
         // The catalog snapshot for the start-time validation (the
         // refresh task may swap the issuer's live copy; the validation
@@ -132,14 +138,17 @@ pub async fn build(config: &Config) -> Result<App> {
         // wallet's GET /lists/{id}).
         let mut merged = router;
         if let Some(list) = local_list {
-            let signer = issuer_state.signing.snapshot().credential.clone();
+            // v0.7.0: capture the HOT signing set (not a snapshot) so
+            // each GET takes a fresh one — a reloaded generation
+            // signs immediately, the retired key never lingers.
+            let signing = issuer_state.signing.clone();
             merged = merged.route(
                 format!("/lists/{}", list.id).as_str(),
                 axum::routing::get({
                     let list = list.clone();
                     move |headers: axum::http::HeaderMap| {
                         let list = list.clone();
-                        let signer = signer.clone();
+                        let signer = signing.snapshot().credential.clone();
                         async move { crate::local_status::serve_list(list, signer, headers).await }
                     }
                 }),
@@ -147,6 +156,7 @@ pub async fn build(config: &Config) -> Result<App> {
         }
         issuer_router = Some(merged);
         embedded_issuer_identifier = Some(identifier);
+        embedded_signing = Some(hot_signing);
     }
 
     // The issuer backend the issuance steps drive: the embedded
@@ -217,6 +227,7 @@ pub async fn build(config: &Config) -> Result<App> {
         router,
         state,
         embedded_issuer: embedded_issuer_identifier,
+        embedded_signing,
     })
 }
 
@@ -302,10 +313,13 @@ fn verifier_signing(config: &Config) -> Result<VerifierSigning> {
 /// and router, sharing the flow's PDP. The flow's own integrator
 /// identity is registered into the client registry automatically —
 /// the issuance steps drive this issuer over its own backend API.
+/// The fourth member is the hot signing set (v0.7.0) for the SIGHUP
+/// reload loop the entry point wires.
 type EmbeddedIssuer = (
     axum::Router,
     Arc<siros_issuer_service::api::AppState>,
     Option<std::sync::Arc<crate::local_status::LocalStatusList>>,
+    Arc<siros_issuer_service::credentials::HotSigning>,
 );
 
 async fn build_embedded_issuer(
@@ -573,5 +587,6 @@ async fn build_embedded_issuer(
         siros_issuer_service::api::router((*state).clone()),
         state,
         local_list,
+        hot_signing,
     ))
 }
