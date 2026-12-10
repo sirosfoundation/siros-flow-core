@@ -167,7 +167,9 @@ pub fn arm_presentation(
             let (jar, session) = oid4vp::create_request(
                 &request_config,
                 &signer,
-                "ES256",
+                // v0.12.0: the request object signs with the key's own
+                // algorithm — a P-384 verifier key signs ES384.
+                state.signer.alg(),
                 &state.cert_chain_der,
                 now,
             )
@@ -183,7 +185,9 @@ pub fn arm_presentation(
             let (jar, session) = oid4vp::create_plain_request(
                 &request_config,
                 &signer,
-                "ES256",
+                // v0.12.0: the request object signs with the key's own
+                // algorithm — a P-384 verifier key signs ES384.
+                state.signer.alg(),
                 &state.cert_chain_der,
                 now,
             )
@@ -207,7 +211,9 @@ pub fn arm_presentation(
             let (jar, session) = oid4vp::create_dc_api_request(
                 &request_config,
                 &signer,
-                "ES256",
+                // v0.12.0: the request object signs with the key's own
+                // algorithm — a P-384 verifier key signs ES384.
+                state.signer.alg(),
                 &state.cert_chain_der,
                 now,
                 &origin,

@@ -358,6 +358,29 @@ async fn build_embedded_issuer(
             "issuer.embedded.signing: pkcs11 is not supported by the embedded posture (reload parity) — jwk JSON only",
         ));
     }
+    // v0.12.0's own startup validation, restated here (flow-core
+    // builds the embedded AppState directly, bypassing the upstream
+    // boot path): the proof/assertion/attestation allowlist is a
+    // NON-EMPTY subset of this build's verification vocabulary — an
+    // empty list boots an issuer that refuses every proof, a foreign
+    // name would sail past the vocabulary restriction, and both are
+    // configuration errors, not runtime surprises.
+    if config.signing.accepted_algs.is_empty() {
+        return Err(Error::configuration(
+            "issuer.embedded.signing.accepted_algs: empty — the issuer would refuse every proof",
+        ));
+    }
+    if let Some(foreign) = config
+        .signing
+        .accepted_algs
+        .iter()
+        .find(|alg| !siros_issuer_core::signer::JWS_ALGS.contains(&alg.as_str()))
+    {
+        return Err(Error::configuration(format!(
+            "issuer.embedded.signing.accepted_algs: {foreign:?} is none of this build's {} vocabulary",
+            siros_issuer_core::signer::JWS_ALGS.join("/")
+        )));
+    }
     if config.signing.metadata_pkcs11.is_some()
         || config.signing.metadata_jwk_path.is_some()
         || config.signing.request_encryption_jwk_path.is_some()

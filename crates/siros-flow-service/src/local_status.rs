@@ -106,7 +106,9 @@ impl LocalStatusList {
     pub fn token(&self, signer: &dyn siros_issuer_core::signer::Signer, now: i64) -> Result<Value> {
         let compressed = self.lst_compressed()?;
         let lst = siros_issuer_core::sdjwt_issue::b64u(&compressed);
-        let mut header = jose_rs::JoseHeader::new("ES256");
+        // v0.12.0: the status token signs with the signer's own
+        // algorithm — a P-384 signing key serves ES384 tokens.
+        let mut header = jose_rs::JoseHeader::new(signer.alg());
         header.typ = Some("statuslist+jwt".to_owned());
         header.kid = signer.public_jwk()?.kid.clone();
         let payload = serde_json::to_vec(&json!({
