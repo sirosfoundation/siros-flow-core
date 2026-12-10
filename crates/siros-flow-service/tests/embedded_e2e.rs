@@ -143,7 +143,10 @@ async fn journey(tag: &str, curve: &str, expect_alg: &str) {
         integrator_key: _,
         verifier_key,
     } = keys;
-    let idp_key_path = public_key_file("app-idp");
+    // The journey's OWN IdP fixture file (the tag rides the name like
+    // the other keys — the P-256 and P-384 journeys run concurrently
+    // and must not rewrite one another's pinned key).
+    let idp_key_path = public_key_file(&format!("{tag}-idp"));
     let (testdata, flows) = repo_paths();
 
     // A permit-everything AuthZEN evaluation endpoint (the same wire
