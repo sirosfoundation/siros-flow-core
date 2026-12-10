@@ -13,22 +13,22 @@
 //! Ed25519/Ed448 → EdDSA, RSA → RS256) and a labelling that
 //! contradicts the key's curve is a load refusal. `load_signing_key_file`
 //! additionally refuses algorithms the signing surfaces cannot honor:
-//! both signing paths (the verifier role's `sign_es256_raw` and the
-//! embedded issuer's `Signer`) are ES256 until issuer-core #78 makes
-//! the trait algorithm-generic — the refusal names the algorithm and
-//! the upstream dependency rather than failing mid-protocol.
+//! since issuer-core v0.12.0 (issue #78, closed) the signer trait is
+//! algorithm-generic — the signing surfaces honor the key's own ES256
+//! (P-256) or ES384 (P-384), and everything beyond that vocabulary
+//! still refuses at load, naming the algorithm and the constraint
+//! rather than failing mid-protocol.
 
 use siros_flow_core::{Error, Result};
 
-/// The algorithms the service's SIGNING surfaces support today: the
-/// verifier role signs request objects through
-/// `KrypteringSignerAdapter::sign_es256_raw` and the embedded issuer
-/// signs through issuer-core's `Signer::sign_es256` — both ES256,
-/// until <https://github.com/sirosfoundation/siros-issuer-core/issues/78>
-/// makes the trait algorithm-generic. A stronger key is refused at
-/// load time (naming the algorithm and the constraint), never
-/// discovered mid-protocol.
-const SUPPORTED_SIGNING_ALGS: &[&str] = &["ES256"];
+/// The algorithms the service's SIGNING surfaces support: issuer-core
+/// v0.12.0's algorithm-generic `Signer` (issue #78, closed) — the
+/// verifier role's request objects, the embedded issuer's credentials
+/// and the integrator assertions all sign with the KEY'S OWN
+/// algorithm: ES256 for a P-256 key, ES384 for a P-384 one. A key
+/// beyond that vocabulary (P-521, OKP, RSA) refuses at load time
+/// (naming the algorithm and the constraint), never mid-protocol.
+const SUPPORTED_SIGNING_ALGS: &[&str] = &["ES256", "ES384"];
 
 /// A PKCS#8 EC PEM text → the JWK, the curve's own `alg` label. Any
 /// curve the DER import supports is accepted (P-256/P-384/P-521;
@@ -117,9 +117,9 @@ pub fn load_key_file(path: &str) -> Result<jose_rs::jwk::Jwk> {
 }
 
 /// A SIGNING key FILE: `load_key_file` plus the signing-surface
-/// support gate (issue #18) — a key whose algorithm the ES256-only
-/// signing paths cannot honor (everything but ES256 today, until
-/// issuer-core #78) refuses at load, naming both.
+/// support gate (issue #18) — a key whose algorithm the signing
+/// surfaces cannot honor (everything beyond ES256/ES384) refuses
+/// at load, naming both.
 /// Validate a SIGNING key's algorithm WITHOUT loading a file — the
 /// path `app.rs`'s embedded signing builder takes so the boot's
 /// JSON parse and the ES256 gate read identically (issue #18's
@@ -132,8 +132,8 @@ pub fn validate_signing_alg(jwk: &jose_rs::jwk::Jwk, source: &str) -> Result<()>
     };
     if !SUPPORTED_SIGNING_ALGS.contains(&alg) {
         return Err(Error::configuration(format!(
-            "{source}: a {alg} signing key is not supported (the signing surfaces are {} \
-             until issuer-core #78 makes the signer algorithm-generic)",
+            "{source}: a {alg} signing key is not supported (the signing surfaces are the key's own {} \
+             under issuer-core v0.12.0's algorithm-generic Signer)",
             SUPPORTED_SIGNING_ALGS.join("/")
         )));
     }
@@ -141,16 +141,16 @@ pub fn validate_signing_alg(jwk: &jose_rs::jwk::Jwk, source: &str) -> Result<()>
 }
 
 /// A SIGNING key FILE: `load_key_file` plus the signing-surface
-/// support gate (issue #18) — a key whose algorithm the ES256-only
-/// signing paths cannot honor (everything but ES256 today, until
-/// issuer-core #78) refuses at load, naming both.
+/// support gate (issue #18) — a key whose algorithm the signing
+/// surfaces cannot honor (everything beyond ES256/ES384) refuses
+/// at load, naming both.
 pub fn load_signing_key_file(path: &str) -> Result<jose_rs::jwk::Jwk> {
     let jwk = load_key_file(path)?;
     let alg = jwk.alg.as_deref().expect("load_key_file labelled it");
     if !SUPPORTED_SIGNING_ALGS.contains(&alg) {
         return Err(Error::configuration(format!(
-            "{path}: a {alg} signing key is not supported (the signing surfaces are {} \
-             until issuer-core #78 makes the signer algorithm-generic)",
+            "{path}: a {alg} signing key is not supported (the signing surfaces are the key's own {} \
+             under issuer-core v0.12.0's algorithm-generic Signer)",
             SUPPORTED_SIGNING_ALGS.join("/")
         )));
     }

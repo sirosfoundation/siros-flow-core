@@ -257,9 +257,10 @@ fn verifier_signing(config: &Config) -> Result<VerifierSigning> {
         &config.signing.pem_path,
     ) {
         (Some(path), None) => {
-            // The verifier role signs with ES256 (the adapter's
-            // sign_es256_raw): the gate refuses anything stronger at
-            // load (issue #18) and stamps the RFC 7638 thumbprint.
+            // The verifier role signs with the key's own algorithm
+            // (v0.12.0's alg-generic adapter): the gate refuses what
+            // the signing surfaces cannot honor at load (issue #18)
+            // and stamps the RFC 7638 thumbprint.
             let mut jwk: jose_rs::jwk::Jwk = crate::keys::load_signing_key_file(path)
                 .map_err(|e| Error::configuration(e.to_string()))?;
             if jwk.kid.is_none() {
@@ -274,10 +275,11 @@ fn verifier_signing(config: &Config) -> Result<VerifierSigning> {
             )
         }
         (None, Some(path)) => {
-            // The family's PKCS#8 EC P-256 PEM (create-pki.sh's shape)
-            // — loaded into the same JWK. The verifier role signs with
-            // ES256 (the adapter's sign_es256_raw): the gate refuses
-            // anything stronger at load (issue #18).
+            // The family's PKCS#8 EC PEM (create-pki.sh's shape,
+            // any supported curve) — loaded into the same JWK. The
+            // verifier role signs with the key's own algorithm
+            // (v0.12.0's alg-generic adapter): the gate refuses what
+            // the signing surfaces cannot honor at load (issue #18).
             let jwk = crate::keys::load_signing_key_file(path)?;
             Arc::new(
                 siros_issuer_core::signer::JwkSigner::new(jwk)
@@ -356,6 +358,29 @@ async fn build_embedded_issuer(
             "issuer.embedded.signing: pkcs11 is not supported by the embedded posture (reload parity) — jwk JSON only",
         ));
     }
+    // v0.12.0's own startup validation, restated here (flow-core
+    // builds the embedded AppState directly, bypassing the upstream
+    // boot path): the proof/assertion/attestation allowlist is a
+    // NON-EMPTY subset of this build's verification vocabulary — an
+    // empty list boots an issuer that refuses every proof, a foreign
+    // name would sail past the vocabulary restriction, and both are
+    // configuration errors, not runtime surprises.
+    if config.signing.accepted_algs.is_empty() {
+        return Err(Error::configuration(
+            "issuer.embedded.signing.accepted_algs: empty — the issuer would refuse every proof",
+        ));
+    }
+    if let Some(foreign) = config
+        .signing
+        .accepted_algs
+        .iter()
+        .find(|alg| !siros_issuer_core::signer::JWS_ALGS.contains(&alg.as_str()))
+    {
+        return Err(Error::configuration(format!(
+            "issuer.embedded.signing.accepted_algs: {foreign:?} is none of this build's {} vocabulary",
+            siros_issuer_core::signer::JWS_ALGS.join("/")
+        )));
+    }
     if config.signing.metadata_pkcs11.is_some()
         || config.signing.metadata_jwk_path.is_some()
         || config.signing.request_encryption_jwk_path.is_some()
@@ -404,8 +429,22 @@ async fn build_embedded_issuer(
                 eprintln!(
                     "siros-flow-service: the embedded issuer has no signing.jwk_path: an ephemeral dev key signs its credentials; development only"
                 );
-                let mut jwk = jose_rs::jwk::generate_ec("P-256")
-                    .map_err(|e| Error::configuration(format!("keygen: {e}")))?;
+                // v0.12.0's dev_key_curve, honored and VALIDATED:
+                // P-256 (the default) or P-384 — anything else is a
+                // configuration error at boot, never a silent P-256.
+                let curve = config.signing.dev_key_curve.as_str();
+                let mut jwk = jose_rs::jwk::generate_ec(
+                    if curve == "P-384" {
+                        "P-384"
+                    } else if curve == "P-256" {
+                        "P-256"
+                    } else {
+                        return Err(Error::configuration(format!(
+                            "issuer.embedded.signing.dev_key_curve: {curve:?} is none of P-256/P-384 (this build's dev-key vocabulary)"
+                        )));
+                    },
+                )
+                .map_err(|e| Error::configuration(format!("keygen: {e}")))?;
                 // The RFC 7638 thumbprint as the kid (the verifier
                 // refuses an SD-JWT with neither kid nor x5c).
                 jwk.kid = Some(
@@ -533,7 +572,12 @@ async fn build_embedded_issuer(
         authorization_servers: vec![],
         refresh: Arc::new(siros_issuer_service::api::RefreshStatus::default()),
         sessions: Arc::new(siros_issuer_service::store::MemoryStore::new()),
-        dpop: Arc::new(siros_issuer_service::dpop::DpopValidator::new(60)),
+        // v0.12.0: the DPoP proof allowlist rides the embedded [signing]
+        // config (accepted_algs, default ES256+ES384).
+        dpop: Arc::new(siros_issuer_service::dpop::DpopValidator::new(
+            60,
+            config.signing.accepted_algs.clone(),
+        )),
         // The nonce ring (issuer-core's #3): the embedded issuer holds a
         // window of live public nonces, not one slot.
         public_nonces: Arc::new(Mutex::new(std::collections::VecDeque::new())),
@@ -553,6 +597,11 @@ async fn build_embedded_issuer(
             Vec::new(),
         )),
         wallet_attestation: None,
+        // v0.12.0 (issue #78): the proofs/DPoP/assertion/attestation
+        // allowlist — the embedded [signing] config's own (default
+        // both). NOT the credential signing algorithm (that is the
+        // signing key's own curve).
+        accepted_algs: config.signing.accepted_algs.clone(),
         pre_auth_binding: None,
         // The postures from issuer-core's b50b510 line: the conformance
         // default (client auth required on the pre-authorized grant) and

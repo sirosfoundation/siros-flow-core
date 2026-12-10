@@ -868,6 +868,7 @@ dependencies = [
  "ff 0.13.1",
  "generic-array",
  "group 0.13.0",
+ "hkdf 0.12.4",
  "pem-rfc7468 0.7.0",
  "pkcs8 0.10.2",
  "rand_core 0.6.4",
@@ -888,7 +889,7 @@ dependencies = [
  "digest 0.11.3",
  "ff 0.14.0",
  "group 0.14.0",
- "hkdf",
+ "hkdf 0.13.0",
  "hybrid-array",
  "pem-rfc7468 1.0.0",
  "pkcs8 0.11.0",
@@ -1193,6 +1194,15 @@ name = "hashbrown"
 version = "0.17.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
+
+[[package]]
+name = "hkdf"
+version = "0.12.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b5f8eb2ad728638ea2c7d47a21db23b7b58a72ed6a38256b8a1849f15fbbdf7"
+dependencies = [
+ "hmac 0.12.1",
+]
 
 [[package]]
 name = "hkdf"
@@ -1584,7 +1594,7 @@ dependencies = [
  "hmac 0.13.0",
  "kryptering",
  "p256 0.14.0",
- "p384",
+ "p384 0.14.0",
  "p521",
  "pem-rfc7468 1.0.0",
  "pkcs8 0.11.0",
@@ -1666,14 +1676,14 @@ dependencies = [
  "ed448-goldilocks",
  "elliptic-curve 0.14.3",
  "getrandom 0.4.3",
- "hkdf",
+ "hkdf 0.13.0",
  "hmac 0.13.0",
  "k256",
  "md-5",
  "ml-dsa",
  "ml-kem",
  "p256 0.14.0",
- "p384",
+ "p384 0.14.0",
  "p521",
  "pbkdf2",
  "pkcs8 0.11.0",
@@ -2004,6 +2014,18 @@ dependencies = [
 
 [[package]]
 name = "p384"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe42f1670a52a47d448f14b6a5c61dd78fce51856e68edaa38f7ae3a46b8d6b6"
+dependencies = [
+ "ecdsa 0.16.9",
+ "elliptic-curve 0.13.8",
+ "primeorder 0.13.6",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "p384"
 version = "0.14.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d17b851e6b3e378ab4ecb07fa2ed23f4d15f075735f8fec9fa1e7bdce5f8301f"
@@ -2018,9 +2040,9 @@ dependencies = [
 
 [[package]]
 name = "p521"
-version = "0.14.0"
+version = "0.14.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ad64cc32c2dc466317c12ee5853e61f159f9eab1fe7efade0395dc2e7b43449"
+checksum = "8e6634cd83c1e13e476d1ffefb06c9c070ec60c3f556cd6f5191fe495759dc08"
 dependencies = [
  "base16ct 1.0.0",
  "ecdsa 0.17.1",
@@ -3120,6 +3142,7 @@ dependencies = [
  "jose-rs",
  "kryptering",
  "p256 0.14.0",
+ "p384 0.14.0",
  "pem 3.0.6",
  "rcgen",
  "reqwest 0.12.28",
@@ -3141,16 +3164,17 @@ dependencies = [
 
 [[package]]
 name = "siros-issuer-core"
-version = "0.11.0"
-source = "git+https://github.com/sirosfoundation/siros-issuer-core?tag=v0.11.0#8b59d5133c181677a7c35ba3d926989e84ee4a11"
+version = "0.12.0"
+source = "git+https://github.com/sirosfoundation/siros-issuer-core?tag=v0.12.0#d335319ed272c271fe4206aa31b3cc19e432f5a3"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
  "ciborium",
  "getrandom 0.4.3",
- "hkdf",
+ "hkdf 0.13.0",
  "jose-rs",
  "p256 0.13.2",
+ "p384 0.13.1",
  "serde",
  "serde_json",
  "sha2 0.11.1",
@@ -3161,8 +3185,8 @@ dependencies = [
 
 [[package]]
 name = "siros-issuer-service"
-version = "0.11.0"
-source = "git+https://github.com/sirosfoundation/siros-issuer-core?tag=v0.11.0#8b59d5133c181677a7c35ba3d926989e84ee4a11"
+version = "0.12.0"
+source = "git+https://github.com/sirosfoundation/siros-issuer-core?tag=v0.12.0#d335319ed272c271fe4206aa31b3cc19e432f5a3"
 dependencies = [
  "aes-gcm",
  "async-stream",
@@ -3178,6 +3202,7 @@ dependencies = [
  "opentelemetry-otlp",
  "opentelemetry_sdk",
  "p256 0.13.2",
+ "p384 0.13.1",
  "reqwest 0.13.5",
  "serde",
  "serde_json",
@@ -3197,19 +3222,20 @@ dependencies = [
 
 [[package]]
 name = "siros-verifier-core"
-version = "0.1.8"
-source = "git+https://github.com/sirosfoundation/siros-verifier-core?tag=v0.1.8#b2bd1709483b3341548292f3f4d295efc864b9a3"
+version = "0.3.2"
+source = "git+https://github.com/sirosfoundation/siros-verifier-core?rev=3ad44b9#3ad44b9f610202b0edacae2d46c368b5e7f7f9a4"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
  "ciborium",
  "flate2",
  "getrandom 0.4.3",
- "hkdf",
+ "hkdf 0.13.0",
  "hmac 0.13.0",
  "jose-rs",
  "kryptering",
  "p256 0.14.0",
+ "p384 0.14.0",
  "rcgen",
  "serde",
  "serde_json",

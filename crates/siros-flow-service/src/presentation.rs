@@ -38,15 +38,18 @@ pub struct KrypteringSignerAdapter {
 
 impl kryptering::Signer for KrypteringSignerAdapter {
     fn algorithm(&self) -> kryptering::SignatureAlgorithm {
-        jose_rs::JwsAlgorithm::from_str("ES256")
-            .expect("ES256 is a known JWS algorithm")
+        // v0.12.0 (issue #78 closed): the algorithm is the SIGNING
+        // KEY'S OWN — a P-256 key signs ES256, a P-384 key ES384 —
+        // never a hardcoded ES256.
+        jose_rs::JwsAlgorithm::from_str(self.inner.alg())
+            .expect("the signer's alg is a known JWS algorithm")
             .to_crypto()
-            .expect("ES256 maps to a crypto algorithm")
+            .expect("ES256/ES384 map to crypto algorithms")
     }
 
     fn sign(&self, data: &[u8]) -> kryptering::error::Result<Vec<u8>> {
         self.inner
-            .sign_es256_raw(data)
+            .sign_raw(data)
             .map_err(|e| kryptering::error::Error::Crypto(format!("signing: {e}")))
     }
 }
@@ -133,6 +136,14 @@ pub fn arm_presentation(
         ttl_secs: state.presentation_ttl_seconds,
         vp_formats_supported: None,
         client_id: None,
+        // TS12 transaction data: the flow deployments arm none (the
+        // default). The caller nonce: None generates a fresh random
+        // one — the historic behavior; the flow language grows a
+        // per-step nonce override when a deployment needs the
+        // consignment-session binding.
+        transaction_data: Vec::new(),
+        caller_nonce: None,
+        caller_client_id: None,
         // The EAAP registrar members (ETSI TS 119 472-2): unconfigured —
         // the pre-EAAP request shape; a flow definition gains registrar
         // data when the profile asks for it.
@@ -156,7 +167,9 @@ pub fn arm_presentation(
             let (jar, session) = oid4vp::create_request(
                 &request_config,
                 &signer,
-                "ES256",
+                // v0.12.0: the request object signs with the key's own
+                // algorithm — a P-384 verifier key signs ES384.
+                state.signer.alg(),
                 &state.cert_chain_der,
                 now,
             )
@@ -172,7 +185,9 @@ pub fn arm_presentation(
             let (jar, session) = oid4vp::create_plain_request(
                 &request_config,
                 &signer,
-                "ES256",
+                // v0.12.0: the request object signs with the key's own
+                // algorithm — a P-384 verifier key signs ES384.
+                state.signer.alg(),
                 &state.cert_chain_der,
                 now,
             )
@@ -196,7 +211,9 @@ pub fn arm_presentation(
             let (jar, session) = oid4vp::create_dc_api_request(
                 &request_config,
                 &signer,
-                "ES256",
+                // v0.12.0: the request object signs with the key's own
+                // algorithm — a P-384 verifier key signs ES384.
+                state.signer.alg(),
                 &state.cert_chain_der,
                 now,
                 &origin,
@@ -296,26 +313,36 @@ pub fn verify_presentation(
                 // The verifier-side trust query: "issuer" both roles
                 // (the presented credential's issuer is the issuer of
                 // record; the mdoc role is its own).
-                trust_query: result.verified.trust_query("issuer", "issuer"),
+                trust_query: result
+                    .verified
+                    .trust_query("issuer", "issuer")
+                    .map_err(|e| {
+                        Error::new(code::INVALID_INPUT, format!("the trust query: {e}"))
+                    })?,
             },
         ));
     }
     Ok(out)
 }
 
-/// The mdoc device key as a JWK value (the `PublicKey<p256>` type
-/// carries no Serialize — the SEC1 point maps to the EC JWK members).
-fn device_key_jwk(key: &p256::PublicKey) -> Value {
-    // elliptic-curve 0.14: `ToSec1Point::to_sec1_point` (the SEC1
-    // affine point — the deprecated spelling is `to_encoded_point`).
-    use p256::elliptic_curve::sec1::ToSec1Point as _;
-    let point = key.to_sec1_point(false);
-    let bytes = point.as_bytes();
+/// The mdoc device key as a JWK value — the verifier's generic EcKey
+/// (v0.12.0: P-256 or P-384 device keys; the coordinate length names
+/// the curve). The SEC1 point maps to the EC JWK members. Public for
+/// the device-key conversion tests (the same-key binding's oracle).
+pub fn device_key_jwk(key: &siros_verifier_core::mdoc::EcKey) -> Value {
+    let (crv, sec1) = match key {
+        siros_verifier_core::mdoc::EcKey::P256(verifying) => ("P-256", verifying.to_sec1_bytes()),
+        siros_verifier_core::mdoc::EcKey::P384(verifying) => ("P-384", verifying.to_sec1_bytes()),
+    };
+    let bytes = sec1.as_ref();
+    // 0x04 || x || y, uncompressed — the coordinate length is the
+    // curve's field size (32 P-256, 48 P-384).
+    let coord_len = (bytes.len() - 1) / 2;
     json!({
         "kty": "EC",
-        "crv": "P-256",
-        "x": siros_issuer_core::sdjwt_issue::b64u(&bytes[1..33]),
-        "y": siros_issuer_core::sdjwt_issue::b64u(&bytes[33..]),
+        "crv": crv,
+        "x": siros_issuer_core::sdjwt_issue::b64u(&bytes[1..1 + coord_len]),
+        "y": siros_issuer_core::sdjwt_issue::b64u(&bytes[1 + coord_len..]),
     })
 }
 

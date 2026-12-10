@@ -63,9 +63,9 @@ impl IssuerCoreClient {
         integrator_id: String,
         key_path: &str,
     ) -> Result<Self> {
-        // The integrator key signs the backend assertion (sign_jwt,
-        // ES256): the same gate as the other signing surfaces
-        // (issue #18).
+        // The integrator key signs the backend assertion with its own
+        // algorithm (v0.12.0's alg-generic Signer): the same gate as
+        // the other signing surfaces (issue #18).
         let key: jose_rs::jwk::Jwk = crate::keys::load_signing_key_file(key_path)?;
         Ok(Self {
             http: reqwest::Client::new(),
@@ -81,7 +81,16 @@ impl IssuerCoreClient {
     /// identifier, a fresh iat/exp window).
     fn assertion(&self) -> Result<String> {
         let now = siros_issuer_service::status::now_unix();
-        let mut header = jose_rs::JoseHeader::new("ES256");
+        // The assertion signs with the key's own algorithm (v0.12.0):
+        // the gate labelled it at load — ES256 for P-256, ES384 for
+        // P-384 — and the header must agree or the issuer's
+        // bearer-verification refuses it.
+        let alg = self
+            .key
+            .alg
+            .as_deref()
+            .expect("load_signing_key_file labels the integrator key");
+        let mut header = jose_rs::JoseHeader::new(alg);
         header.typ = Some("jwt".to_owned());
         header.kid = self.key.kid.clone();
         // The issuer's bearer verification reads the JWK from the
