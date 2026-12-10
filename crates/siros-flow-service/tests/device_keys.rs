@@ -209,6 +209,26 @@ fn the_akp_device_key_maps_every_ml_dsa_parameter_set() {
     };
     assert_ne!(kid_of(1312, "ML-DSA-44"), kid_of(1952, "ML-DSA-65"));
     assert_ne!(kid_of(1952, "ML-DSA-65"), kid_of(2592, "ML-DSA-87"));
+    // The ALG member alone changes the kid: same pub bytes, different
+    // alg labels — RFC 9964 §6's required member participates in the
+    // thumbprint, so a binding identity can never drift on alg
+    // silently. (The conversion itself never produces this pair —
+    // size→alg is a bijection — this isolates the thumbprint's
+    // member set.)
+    let key: Vec<u8> = (0..1312).map(|i| (i % 251) as u8).collect();
+    let kid_for_alg = |alg: &str| {
+        let jwk: jose_rs::jwk::Jwk = serde_json::from_value(serde_json::json!({
+            "kty": "AKP", "alg": alg,
+            "pub": siros_issuer_core::sdjwt_issue::b64u(&key),
+        }))
+        .unwrap();
+        jose_rs::jwk::thumbprint::thumbprint_sha256(&jwk).unwrap()
+    };
+    assert_ne!(
+        kid_for_alg("ML-DSA-44"),
+        kid_for_alg("ML-DSA-65"),
+        "the alg member rides the AKP thumbprint"
+    );
 }
 
 #[test]
