@@ -429,8 +429,22 @@ async fn build_embedded_issuer(
                 eprintln!(
                     "siros-flow-service: the embedded issuer has no signing.jwk_path: an ephemeral dev key signs its credentials; development only"
                 );
-                let mut jwk = jose_rs::jwk::generate_ec("P-256")
-                    .map_err(|e| Error::configuration(format!("keygen: {e}")))?;
+                // v0.12.0's dev_key_curve, honored and VALIDATED:
+                // P-256 (the default) or P-384 — anything else is a
+                // configuration error at boot, never a silent P-256.
+                let curve = config.signing.dev_key_curve.as_str();
+                let mut jwk = jose_rs::jwk::generate_ec(
+                    if curve == "P-384" {
+                        "P-384"
+                    } else if curve == "P-256" {
+                        "P-256"
+                    } else {
+                        return Err(Error::configuration(format!(
+                            "issuer.embedded.signing.dev_key_curve: {curve:?} is none of P-256/P-384 (this build's dev-key vocabulary)"
+                        )));
+                    },
+                )
+                .map_err(|e| Error::configuration(format!("keygen: {e}")))?;
                 // The RFC 7638 thumbprint as the kid (the verifier
                 // refuses an SD-JWT with neither kid nor x5c).
                 jwk.kid = Some(

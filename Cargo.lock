@@ -3142,6 +3142,7 @@ dependencies = [
  "jose-rs",
  "kryptering",
  "p256 0.14.0",
+ "p384 0.14.0",
  "pem 3.0.6",
  "rcgen",
  "reqwest 0.12.28",

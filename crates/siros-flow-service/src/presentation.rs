@@ -327,8 +327,9 @@ pub fn verify_presentation(
 
 /// The mdoc device key as a JWK value — the verifier's generic EcKey
 /// (v0.12.0: P-256 or P-384 device keys; the coordinate length names
-/// the curve). The SEC1 point maps to the EC JWK members.
-fn device_key_jwk(key: &siros_verifier_core::mdoc::EcKey) -> Value {
+/// the curve). The SEC1 point maps to the EC JWK members. Public for
+/// the device-key conversion tests (the same-key binding's oracle).
+pub fn device_key_jwk(key: &siros_verifier_core::mdoc::EcKey) -> Value {
     let (crv, sec1) = match key {
         siros_verifier_core::mdoc::EcKey::P256(verifying) => ("P-256", verifying.to_sec1_bytes()),
         siros_verifier_core::mdoc::EcKey::P384(verifying) => ("P-384", verifying.to_sec1_bytes()),

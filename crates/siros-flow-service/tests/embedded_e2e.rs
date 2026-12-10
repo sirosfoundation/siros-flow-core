@@ -30,15 +30,17 @@ struct TestKeys {
     #[allow(dead_code)]
     integrator_key: jose_rs::jwk::Jwk,
     integrator_key_path: String,
+    /// The verifier role's signing key — the JAR-verification oracle.
+    verifier_key: jose_rs::jwk::Jwk,
 }
 
 /// The keys + x5c chain every test in this file starts from (the
 /// family's duplication-gate discipline: one copy of the setup
 /// block, not one per test).
-fn test_keys(tag: &str) -> (TestKeys, String) {
-    let (verifier_key_path, verifier_key) = key_file(&format!("{tag}-verifier"));
-    let (issuer_key_path, issuer_key) = key_file(&format!("{tag}-issuer-signing"));
-    let (integrator_key_path, integrator_key) = key_file(&format!("{tag}-integrator"));
+fn test_keys(tag: &str, curve: &str) -> (TestKeys, String) {
+    let (verifier_key_path, verifier_key) = key_file(&format!("{tag}-verifier"), curve);
+    let (issuer_key_path, issuer_key) = key_file(&format!("{tag}-issuer-signing"), curve);
+    let (integrator_key_path, integrator_key) = key_file(&format!("{tag}-integrator"), curve);
     // SAN DNS = the host (the additional-verifier identity; CN is not
     // what trust rides on).
     let chain_path = cert_chain(&verifier_key, "flow.local");
@@ -49,6 +51,7 @@ fn test_keys(tag: &str) -> (TestKeys, String) {
             issuer_key,
             integrator_key_path,
             integrator_key,
+            verifier_key,
         },
         chain_path,
     )
@@ -63,9 +66,11 @@ fn repo_paths() -> (String, String) {
     (testdata, flows)
 }
 
-fn key_file(tag: &str) -> (String, jose_rs::jwk::Jwk) {
-    let mut jwk = jose_rs::jwk::generate_ec("P-256").expect("keygen");
-    jwk.alg = Some("ES256".to_owned());
+fn key_file(tag: &str, curve: &str) -> (String, jose_rs::jwk::Jwk) {
+    let mut jwk = jose_rs::jwk::generate_ec(curve).expect("keygen");
+    // The curve's own label (issue #18's derivation): P-256 signs
+    // ES256, P-384 signs ES384.
+    jwk.alg = Some(if curve == "P-384" { "ES384" } else { "ES256" }.to_owned());
     jwk.kid = Some(format!("{tag}-key"));
     let path = std::env::temp_dir().join(format!("flow-{tag}-{}.jwk", std::process::id()));
     std::fs::write(&path, serde_json::to_string(&jwk).unwrap()).unwrap();
@@ -75,7 +80,7 @@ fn key_file(tag: &str) -> (String, jose_rs::jwk::Jwk) {
 /// A PUBLIC key file (the token plugin's pinned source refuses
 /// private material — the IdP's signing key stays the IdP's).
 fn public_key_file(tag: &str) -> String {
-    let (path, jwk) = key_file(tag);
+    let (path, jwk) = key_file(tag, "P-256");
     let public = serde_json::to_string(&jwk.to_public_jwk()).unwrap();
     std::fs::write(&path, public).unwrap();
     path
@@ -84,12 +89,23 @@ fn public_key_file(tag: &str) -> String {
 fn cert_chain(private: &jose_rs::jwk::Jwk, host: &str) -> String {
     let d = private.d.as_deref().expect("private scalar");
     let bytes = siros_issuer_core::sdjwt_issue::b64u_decode(d).expect("d is base64url");
-    let key = p256::ecdsa::SigningKey::from_slice(&bytes).expect("signing key");
-    use p256::pkcs8::EncodePrivateKey;
-    let pkcs8 = key.to_pkcs8_der().unwrap();
+    // The leaf's signing algorithm follows the key's own curve
+    // (v0.12.0): a P-384 key signs a P-384 leaf.
+    let (pkcs8, sign_algo) = match private.crv.as_deref() {
+        Some("P-384") => {
+            let key = p384::ecdsa::SigningKey::from_slice(&bytes).expect("signing key");
+            use p384::pkcs8::EncodePrivateKey as _;
+            (key.to_pkcs8_der().unwrap(), &rcgen::PKCS_ECDSA_P384_SHA384)
+        }
+        _ => {
+            let key = p256::ecdsa::SigningKey::from_slice(&bytes).expect("signing key");
+            use p256::pkcs8::EncodePrivateKey as _;
+            (key.to_pkcs8_der().unwrap(), &rcgen::PKCS_ECDSA_P256_SHA256)
+        }
+    };
     let kp = rcgen::KeyPair::from_pkcs8_der_and_sign_algo(
         &rustls_pki_types::PrivatePkcs8KeyDer::from(pkcs8.as_bytes()),
-        &rcgen::PKCS_ECDSA_P256_SHA256,
+        sign_algo,
     )
     .unwrap();
     // SAN DNS = the host (the additional-verifier identity; CN is not
@@ -110,18 +126,22 @@ fn cert_chain(private: &jose_rs::jwk::Jwk, host: &str) -> String {
     path.display().to_string()
 }
 
-#[tokio::test]
-async fn one_service_one_port_the_whole_journey() {
+/// The whole journey, parameterized over the signing curve: the P-256
+/// test as it always ran, and the ES384 variant (issue #19's
+/// end-to-end: request objects, credentials and assertions all sign
+/// with the keys' own algorithm).
+async fn journey(tag: &str, curve: &str, expect_alg: &str) {
     use siros_verifier_core::sdjwt::HashAlg;
     use siros_verifier_core::testutil::{self, IssueSpec, KbSpec, Seg};
 
-    let (keys, chain_path) = test_keys("app");
+    let (keys, chain_path) = test_keys(tag, curve);
     let TestKeys {
         verifier_key_path,
         issuer_key_path,
         issuer_key,
         integrator_key_path,
         integrator_key: _,
+        verifier_key,
     } = keys;
     let idp_key_path = public_key_file("app-idp");
     let (testdata, flows) = repo_paths();
@@ -307,10 +327,18 @@ allow_any_redirect_uri = false
             .is_some_and(|chain| !chain.is_empty()),
         "the request object's header carries the verifier's x5c: {jar_header}"
     );
-    let jar_payload: Value = serde_json::from_slice(
-        &siros_issuer_core::sdjwt_issue::b64u_decode(jar.split('.').nth(1).unwrap()).unwrap(),
-    )
-    .unwrap();
+    // v0.12.0 (issue #19): the request object signs with the KEY'S OWN
+    // algorithm — ES384 when the verifier key is P-384 — and the
+    // signature verifies cryptographically against the verifier's
+    // public JWK.
+    assert_eq!(
+        jar_header["alg"], expect_alg,
+        "the JAR header: {jar_header}"
+    );
+    let jar_payload_bytes =
+        jose_rs::jws::compact::verify_with_jwk(&verifier_key.to_public_jwk(), &jar)
+            .expect("the request object's signature verifies against the verifier's key");
+    let jar_payload: Value = serde_json::from_slice(&jar_payload_bytes).unwrap();
     let oid4vp_nonce = jar_payload["nonce"].as_str().unwrap().to_owned();
     let oid4vp_state = jar_payload["state"].as_str().unwrap().to_owned();
     let oid4vp_client_id = jar_payload["client_id"].as_str().unwrap().to_owned();
@@ -464,6 +492,15 @@ allow_any_redirect_uri = false
     let ehic = credential["credentials"][0]["credential"]
         .as_str()
         .unwrap_or_else(|| panic!("the EHIC, the credential reply: {credential}"));
+    // The credential's own header carries the key's algorithm too.
+    let ehic_header: Value = serde_json::from_slice(
+        &siros_issuer_core::sdjwt_issue::b64u_decode(ehic.split('.').next().unwrap()).unwrap(),
+    )
+    .unwrap();
+    assert_eq!(
+        ehic_header["alg"], expect_alg,
+        "the EHIC header: {ehic_header}"
+    );
 
     // The oracle: the EHIC verifies with the EMBEDDED issuer's key and
     // carries the PID's claims.
@@ -480,6 +517,20 @@ allow_any_redirect_uri = false
     assert_eq!(verified.vct, "urn:eudi:ehic:1");
     assert_eq!(verified.claims["given_name"], "Embedded");
     assert_eq!(verified.claims["family_name"], "Flow");
+}
+
+#[tokio::test]
+async fn one_service_one_port_the_whole_journey() {
+    journey("app", "P-256", "ES256").await;
+}
+
+/// Issue #19's end-to-end: the same journey with every signing key on
+/// P-384 — the request object, the EHIC credential and the integrator
+/// assertion all sign ES384, and every verification (the wallet's, the
+/// embedded issuer's bearer check, the final oracle) accepts them.
+#[tokio::test]
+async fn the_whole_journey_at_p384() {
+    journey("p384", "P-384", "ES384").await;
 }
 
 /// The suite-shaped wallet's client assertion (the embedded config
@@ -510,13 +561,14 @@ fn wallet_assertion(base: &str) -> String {
 /// serves as a Status List Token signed by the embedded issuer.
 #[tokio::test]
 async fn the_local_status_list_serves_the_credentials_it_backs() {
-    let (keys, chain_path) = test_keys("local");
+    let (keys, chain_path) = test_keys("local", "P-256");
     let TestKeys {
         verifier_key_path,
         issuer_key_path,
         issuer_key,
         integrator_key_path,
         integrator_key: _,
+        verifier_key: _,
     } = keys;
     let idp_key_path = public_key_file("local-idp");
     let (testdata, flows) = repo_paths();
@@ -905,13 +957,14 @@ allow_any_redirect_uri = false
 /// remains the backstop for external-issuer deployments.
 #[tokio::test]
 async fn an_unissuable_credential_refuses_the_flow_start() {
-    let (keys, chain_path) = test_keys("start-validation");
+    let (keys, chain_path) = test_keys("start-validation", "P-256");
     let TestKeys {
         verifier_key_path,
         issuer_key_path,
         issuer_key: _,
         integrator_key_path,
         integrator_key: _,
+        verifier_key: _,
     } = keys;
     let (testdata, _flows) = repo_paths();
 

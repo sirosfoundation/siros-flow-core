@@ -29,6 +29,7 @@ flate2 = { workspace = true }
 futures-util = "0.3"
 kryptering = { workspace = true }
 p256 = { workspace = true }
+p384 = { workspace = true }
 getrandom = { workspace = true }
 urlencoding = { workspace = true }
 
