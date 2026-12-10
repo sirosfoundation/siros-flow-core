@@ -118,7 +118,7 @@ impl LocalStatusList {
         .map_err(|e| Error::invalid_input(e.to_string()))?;
         Ok(json!({
             "list_url": self.list_uri().ok().map(|u| u.as_str().to_owned()),
-            "token": signer.sign_es256(&header, &payload)?,
+            "token": signer.sign(&header, &payload)?,
         }))
     }
 

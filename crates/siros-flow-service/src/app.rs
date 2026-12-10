@@ -257,9 +257,10 @@ fn verifier_signing(config: &Config) -> Result<VerifierSigning> {
         &config.signing.pem_path,
     ) {
         (Some(path), None) => {
-            // The verifier role signs with ES256 (the adapter's
-            // sign_es256_raw): the gate refuses anything stronger at
-            // load (issue #18) and stamps the RFC 7638 thumbprint.
+            // The verifier role signs with the key's own algorithm
+            // (v0.12.0's alg-generic adapter): the gate refuses what
+            // the signing surfaces cannot honor at load (issue #18)
+            // and stamps the RFC 7638 thumbprint.
             let mut jwk: jose_rs::jwk::Jwk = crate::keys::load_signing_key_file(path)
                 .map_err(|e| Error::configuration(e.to_string()))?;
             if jwk.kid.is_none() {
@@ -274,10 +275,11 @@ fn verifier_signing(config: &Config) -> Result<VerifierSigning> {
             )
         }
         (None, Some(path)) => {
-            // The family's PKCS#8 EC P-256 PEM (create-pki.sh's shape)
-            // — loaded into the same JWK. The verifier role signs with
-            // ES256 (the adapter's sign_es256_raw): the gate refuses
-            // anything stronger at load (issue #18).
+            // The family's PKCS#8 EC PEM (create-pki.sh's shape,
+            // any supported curve) — loaded into the same JWK. The
+            // verifier role signs with the key's own algorithm
+            // (v0.12.0's alg-generic adapter): the gate refuses what
+            // the signing surfaces cannot honor at load (issue #18).
             let jwk = crate::keys::load_signing_key_file(path)?;
             Arc::new(
                 siros_issuer_core::signer::JwkSigner::new(jwk)
@@ -533,7 +535,12 @@ async fn build_embedded_issuer(
         authorization_servers: vec![],
         refresh: Arc::new(siros_issuer_service::api::RefreshStatus::default()),
         sessions: Arc::new(siros_issuer_service::store::MemoryStore::new()),
-        dpop: Arc::new(siros_issuer_service::dpop::DpopValidator::new(60)),
+        // v0.12.0: the DPoP proof allowlist rides the embedded [signing]
+        // config (accepted_algs, default ES256+ES384).
+        dpop: Arc::new(siros_issuer_service::dpop::DpopValidator::new(
+            60,
+            config.signing.accepted_algs.clone(),
+        )),
         // The nonce ring (issuer-core's #3): the embedded issuer holds a
         // window of live public nonces, not one slot.
         public_nonces: Arc::new(Mutex::new(std::collections::VecDeque::new())),
@@ -553,6 +560,11 @@ async fn build_embedded_issuer(
             Vec::new(),
         )),
         wallet_attestation: None,
+        // v0.12.0 (issue #78): the proofs/DPoP/assertion/attestation
+        // allowlist — the embedded [signing] config's own (default
+        // both). NOT the credential signing algorithm (that is the
+        // signing key's own curve).
+        accepted_algs: config.signing.accepted_algs.clone(),
         pre_auth_binding: None,
         // The postures from issuer-core's b50b510 line: the conformance
         // default (client auth required on the pre-authorized grant) and

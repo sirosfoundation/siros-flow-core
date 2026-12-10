@@ -94,7 +94,10 @@ pub fn issuer_app_state(
         authorization_servers: vec![],
         refresh: Arc::new(siros_issuer_service::api::RefreshStatus::default()),
         sessions: Arc::new(siros_issuer_service::store::MemoryStore::new()),
-        dpop: Arc::new(siros_issuer_service::dpop::DpopValidator::new(60)),
+        dpop: Arc::new(siros_issuer_service::dpop::DpopValidator::new(
+            60,
+            vec!["ES256".to_owned(), "ES384".to_owned()],
+        )),
         public_nonces,
         public_nonce_slots,
         login_url: None,
@@ -138,6 +141,9 @@ pub fn issuer_app_state(
             Vec::new(),
         )),
         wallet_attestation: None,
+        // v0.12.0: the neutral test posture — this build's full
+        // verification vocabulary.
+        accepted_algs: vec!["ES256".to_owned(), "ES384".to_owned()],
         pre_auth_binding: None,
         vault: Arc::new(siros_issuer_service::vault::Vault::new().unwrap()),
         pdp,

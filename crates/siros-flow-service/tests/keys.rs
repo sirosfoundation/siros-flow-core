@@ -4,9 +4,9 @@
 //! surfaces refuse what they cannot honor.
 //!
 //! Sources of truth: RFC 7518 §6 (the JWK `crv` names), jose-rs's
-//! importers (the kty/crv → alg mapping), and the ES256-only signer
-//! surfaces (`presentation.rs`'s adapter, issuer-core's `Signer` —
-//! both until siros-issuer-core #78).
+//! importers (the kty/crv → alg mapping), and the signer surfaces
+//! (`presentation.rs`'s adapter, issuer-core's `Signer` — the key's
+//! own ES256/ES384 under v0.12.0's algorithm-generic Signer).
 
 use siros_flow_service::keys::{load_key_file, load_public_key_file, load_signing_key_file};
 
@@ -77,16 +77,32 @@ fn a_pem_key_keeps_its_curve_label() {
 }
 
 #[test]
-fn a_signing_key_beyond_es256_is_refused_until_78() {
-    // The signing surfaces are ES256 (the verifier role's adapter and
-    // the embedded issuer's Signer). A stronger key refuses at load,
-    // naming both the algorithm and the upstream dependency that lifts
-    // the gate.
+fn a_p384_signing_key_loads_under_v0_12() {
+    // v0.12.0 (issuer-core #78, closed): the Signer is
+    // algorithm-generic — a P-384 key signs ES384 on every signing
+    // surface (the verifier role's request objects, the embedded
+    // issuer's credentials, the integrator assertions). The gate
+    // passes it with its own label.
     let key = jose_rs::jwk::generate_ec("P-384").unwrap();
     let path = temp_key_file("p384-signing", &serde_json::to_string(&key).unwrap());
+    let loaded = load_signing_key_file(&path).unwrap();
+    assert_eq!(loaded.alg.as_deref(), Some("ES384"), "{loaded:?}");
+}
+
+#[test]
+fn a_p521_signing_key_is_refused() {
+    // The signing vocabulary is the key's own ES256/ES384 (v0.12.0's
+    // JWS_ALGS). A P-521 key — derivable, honest, but beyond what
+    // any signing surface honors — refuses at load, naming the
+    // algorithm and the constraint.
+    let key = jose_rs::jwk::generate_ec("P-521").unwrap();
+    let path = temp_key_file("p521-signing", &serde_json::to_string(&key).unwrap());
     let error = load_signing_key_file(&path).unwrap_err();
-    assert!(error.message.contains("ES384"), "{error}");
-    assert!(error.message.contains("issuer-core #78"), "{error}");
+    assert!(error.message.contains("ES512"), "{error}");
+    assert!(
+        error.message.contains("algorithm-generic Signer"),
+        "{error}"
+    );
 }
 
 #[test]
