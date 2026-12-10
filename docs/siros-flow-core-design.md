@@ -724,6 +724,49 @@ uses `bind` for identity binding (§8) and never `match` as a step kind.
 **Open (§14 Q4):** which WMP profile on which relationship — `wmp` for
 (a), `scc` or `wmp` for (b) — and the instance-selector grammar.
 
+### 7.1 The P-bw4 carrier contract, as landed upstream (2026-12-10)
+
+The wallet-core campaign's landing (wallet-core v0.18.1, wscd-manager
+v0.15.1, issuer-core v0.12.0) fixed the carrier's upstream contract
+before P-bw4 builds against it. Recorded here so the phase lands
+against landed facts, not channel memory:
+
+- **The ownership gates (wallet-core #346)**: the carrier's
+  start/action/ack surfaces route through `owned_session` — foreign
+  and unknown sessions are indistinguishable to the caller
+  (wmp-transport §4.3.1). The flow-side adapter speaks the same
+  rule: a flow instance rejects a session that does not own it
+  without revealing whether the instance exists.
+- **The store failure model (wallet-core #348)**: found / not-found /
+  backend-error are distinguished through every seam — a store that
+  cannot answer never answers not-found. flow-core's `FlowStore`
+  already models this (`Result<Option<FlowRecord>>` on every read);
+  the carrier's store-backed paths keep the discipline: `Err`
+  propagates, never defaults to `None`.
+- **The transport auth stack (wallet-core #349)**: the carrier's
+  flow-facing WMP endpoints demand credentials; the carrier's config
+  fails loud at startup unless the AS trust or the explicit
+  `dev_no_as_trust_raw_bearer` dev mode is set — the same
+  fail-loud-at-boot posture the embedded issuer's signing config
+  takes (§12.1).
+- **The openid4x selection shapes (wmp spec #102, adapted repo-wide in
+  go-wmp #82 / wmp-js #65)**: `select_credentials` is `{query_id}`
+  and nothing else — the wallet keys its recorded selection on the
+  oid4vp flow id, so the protocol carries no other key; the match
+  result is the closed three-member set (`satisfiable`,
+  `satisfiable_query_ids`, `code`); `sign_presentation` carries no
+  selection of its own (the wallet answers from the
+  `select_credentials` record keyed on the parent flow id — a wallet
+  with no recorded consenting action fails the sub-flow with a
+  `wmp.flow.error`, not a rejection). `selection_handle` and
+  `credentials_to_include` are gone everywhere; the carrier's flow
+  surfaces key selections on the flow id.
+- **The pins the carrier lands against**: wallet-core v0.18.1,
+  wscd-manager v0.15.1 — and the conformance suites rev-pin their
+  spec checkouts from day one (the campaign's mid-flight spec merge
+  flipped every unpinned CI red with no code change; a rev-pinned
+  `wmp` checkout is the carrier's rule).
+
 ## 8. Identity binding — the generic concept, bind primitives
 
 ### 8.1 What it is
@@ -973,9 +1016,15 @@ so a PEM `jwk_path` that parses at boot (flow-core's own loader)
 would refuse *every* reload. PEM, `pkcs11`, `metadata_*` and
 `request_encryption_jwk_path` are therefore **rejected at startup**
 with a message naming the constraint: a deployment wanting those
-members restarts (they rotate there), and the boot's parse + ES256
+members restarts (they rotate there), and the boot's parse + signing
 gate (`keys::validate_signing_alg` — issue #18) is exactly the
-reload's. The status-client's assertion signer
+reload's. Since issuer-core v0.12.0 (issue #78, closed) the gate is
+the key's own **ES256 or ES384** — the signer trait is
+algorithm-generic, every signing surface (the verifier role's request
+objects, the embedded issuer's credentials, the integrator
+assertions, the mdoc device keys) derives the algorithm from the
+key's curve, and everything beyond that vocabulary (P-521, OKP, RSA)
+still refuses at load. The status-client's assertion signer
 (`snapshot_signer::AssertionSnapshotSigner`) pins one snapshot per
 assertion window — `public_jwk()` holds the generation, the signing
 call consumes it — so a SIGHUP between the assertion's halves
