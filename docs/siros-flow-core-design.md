@@ -800,7 +800,7 @@ judgments live in reviewed plugin code, not in the engine.
 
 | primitive | semantics |
 |---|---|
-| `same-key` | both presentations' holder keys (`cnf.jwk`/`DeviceKey`) are the same key (by thumbprint) — 100% unequivocal, hence built-in. **Narrowly applicable**: under the ARF each attestation carries its own key, so two credentials sharing a holder key is the exception (same-batch issuance to one WSCD key, or a deployment that chooses it). Use it when the credentials' rulebooks guarantee it |
+| `same-key` | both presentations' holder keys (`cnf.jwk`/`DeviceKey`) are the same key (by thumbprint) — 100% unequivocal, hence built-in. **Narrowly applicable**: under the ARF each attestation carries its own key, so two credentials sharing a holder key is the exception (same-batch issuance to one WSCD key, or a deployment that chooses it). Use it when the credentials' rulebooks guarantee it. **Generic key forms (issue #20, 2026-12-10)**: the holder key reaches the binding in any of the campaign's forms — EC (P-256/P-384, RFC 7518 §6.2), OKP (Ed25519/Ed448, RFC 8037 §2) and AKP (ML-DSA, RFC 9964 §6) — each converting to its JOSE member set and thumbprinting over it (`presentation::device_key_jwk`); an AKP key's `alg` member derives from the ML-DSA parameter set its public key's size names. Presentation *verification* of the OKP/AKP forms still fails closed at the verifier's alg gate by upstream design (no Ed448/ML-DSA device-signature verify exists yet); the binding itself is form-generic today |
 
 **Reference plugins** (shipped in-repo, reviewed, allowlisted — the
 `BindPrimitive` trait of §8.3, exactly what a deployment's own plugin

@@ -35,6 +35,9 @@ urlencoding = { workspace = true }
 
 [dev-dependencies]
 siros-verifier-core = { workspace = true, features = ["testutil"] }
+# The device-key conversion tests drive the verifier's COSE_Key parser
+# (cose_key_for_test) — the same wire shape the presentations carry.
+ciborium = "0.2"
 futures-util = "0.3"
 rcgen = { workspace = true }
 rustls-pki-types = { workspace = true }
