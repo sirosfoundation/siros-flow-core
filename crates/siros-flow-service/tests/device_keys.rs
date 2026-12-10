@@ -151,35 +151,64 @@ fn an_okp_curve_with_no_jose_name_refuses() {
 }
 
 #[test]
-fn the_akp_device_key_derives_its_alg_from_the_ml_dsa_size() {
+fn the_akp_device_key_maps_every_ml_dsa_parameter_set() {
     // AKP (RFC 9964): COSE kty 7, the raw public key at -1. The
     // thumbprint's required member `alg` is a function of the public
-    // key's SIZE (FIPS 204): 1952 bytes is ML-DSA-65.
-    let key: Vec<u8> = (0usize..1952).map(|i| (i % 251) as u8).collect();
-    let jwk_value = cose_device_key_jwk(C::Map(vec![
-        (C::Integer(1.into()), C::Integer(7.into())),
-        (C::Integer((-1).into()), C::Bytes(key.clone())),
-    ]));
-    assert_eq!(jwk_value["kty"], "AKP");
-    assert_eq!(jwk_value["alg"], "ML-DSA-65");
-    assert_eq!(jwk_value["pub"], siros_issuer_core::sdjwt_issue::b64u(&key));
+    // key's SIZE (FIPS 204) — a bijection: each size names exactly
+    // one parameter set. Table-driven across all three, because the
+    // alg member IS part of the key's thumbprint — a wrong mapping
+    // would change binding identity without failing anything else.
+    for (size, alg) in [
+        (1312usize, "ML-DSA-44"),
+        (1952, "ML-DSA-65"),
+        (2592, "ML-DSA-87"),
+    ] {
+        let key: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+        let jwk_value = cose_device_key_jwk(C::Map(vec![
+            (C::Integer(1.into()), C::Integer(7.into())),
+            (C::Integer((-1).into()), C::Bytes(key.clone())),
+        ]));
+        assert_eq!(jwk_value["kty"], "AKP", "size {size}");
+        assert_eq!(
+            jwk_value["alg"], alg,
+            "the FIPS 204 parameter set for {size} bytes"
+        );
+        assert_eq!(jwk_value["pub"], siros_issuer_core::sdjwt_issue::b64u(&key));
 
-    // The kid over the AKP member set (alg/kty/pub, RFC 9964 §6):
-    // an independently-built reference JWK — same members, a
-    // different construction — thumbprints to the same kid.
-    let converted: jose_rs::jwk::Jwk =
-        serde_json::from_value(jwk_value).expect("the AKP JWK parses");
-    let reference: jose_rs::jwk::Jwk = serde_json::from_value(serde_json::json!({
-        "kty": "AKP",
-        "alg": "ML-DSA-65",
-        "pub": siros_issuer_core::sdjwt_issue::b64u(&key),
-    }))
-    .expect("the reference AKP JWK parses");
-    assert_eq!(
-        jose_rs::jwk::thumbprint::thumbprint_sha256(&converted).unwrap(),
-        jose_rs::jwk::thumbprint::thumbprint_sha256(&reference).unwrap(),
-        "the AKP device key's kid agrees across constructions"
-    );
+        // The kid over the AKP member set (alg/kty/pub, RFC 9964
+        // §6): an independently-built reference JWK — same members,
+        // a different construction — thumbprints to the same kid.
+        // A distinct-size key thumbprints DIFFERENTLY (the members
+        // differ), pinning the mapping's identity effect.
+        let converted: jose_rs::jwk::Jwk =
+            serde_json::from_value(jwk_value).expect("the AKP JWK parses");
+        let reference: jose_rs::jwk::Jwk = serde_json::from_value(serde_json::json!({
+            "kty": "AKP",
+            "alg": alg,
+            "pub": siros_issuer_core::sdjwt_issue::b64u(&key),
+        }))
+        .expect("the reference AKP JWK parses");
+        assert_eq!(
+            jose_rs::jwk::thumbprint::thumbprint_sha256(&converted).unwrap(),
+            jose_rs::jwk::thumbprint::thumbprint_sha256(&reference).unwrap(),
+            "the {alg} device key's kid agrees across constructions"
+        );
+    }
+
+    // The identity pin: different parameter sets thumbprint apart
+    // (the alg member rides the thumbprint — a swapped mapping would
+    // collide or diverge and this catches it).
+    let kid_of = |size: usize, alg: &str| {
+        let key: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
+        let jwk: jose_rs::jwk::Jwk = serde_json::from_value(serde_json::json!({
+            "kty": "AKP", "alg": alg,
+            "pub": siros_issuer_core::sdjwt_issue::b64u(&key),
+        }))
+        .unwrap();
+        jose_rs::jwk::thumbprint::thumbprint_sha256(&jwk).unwrap()
+    };
+    assert_ne!(kid_of(1312, "ML-DSA-44"), kid_of(1952, "ML-DSA-65"));
+    assert_ne!(kid_of(1952, "ML-DSA-65"), kid_of(2592, "ML-DSA-87"));
 }
 
 #[test]
