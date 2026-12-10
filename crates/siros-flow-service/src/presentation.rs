@@ -301,7 +301,7 @@ pub fn verify_presentation(
             ),
             siros_verifier_core::oid4vp::VerifiedCredential::Mdoc(verified) => (
                 "mso_mdoc".to_owned(),
-                Some(device_key_jwk(&verified.device_key)),
+                Some(device_key_jwk(&verified.device_key)?),
             ),
         };
         out.push((
@@ -326,17 +326,72 @@ pub fn verify_presentation(
 }
 
 /// The mdoc device key as a JWK value — the verifier's generic EcKey
-/// (v0.12.0: P-256 or P-384 device keys; the coordinate length names
-/// the curve). The SEC1 point maps to the EC JWK members. Public for
-/// the device-key conversion tests (the same-key binding's oracle).
-pub fn device_key_jwk(key: &siros_verifier_core::mdoc::EcKey) -> Value {
-    let (crv, sec1) = match key {
-        siros_verifier_core::mdoc::EcKey::P256(verifying) => ("P-256", verifying.to_sec1_bytes()),
-        siros_verifier_core::mdoc::EcKey::P384(verifying) => ("P-384", verifying.to_sec1_bytes()),
-    };
-    let bytes = sec1.as_ref();
-    // 0x04 || x || y, uncompressed — the coordinate length is the
-    // curve's field size (32 P-256, 48 P-384).
+/// (v0.3.3, issue #20: P-256, P-384, OKP and AKP device keys). Each
+/// form maps to its JOSE members and its thumbprint's required set
+/// (the campaign's member table, agreeing across the family):
+/// EC → kty/crv/x/y (RFC 7518 §6.2), OKP → kty/crv/x (RFC 8037 §2),
+/// AKP → kty/alg/pub (RFC 9964 §6 — the ML-DSA parameter set, and
+/// therefore the alg member, is a function of the public key's size).
+/// Fallible: an OKP curve number with no JOSE name, or an AKP key of
+/// no ML-DSA size, refuses naming the value. Public for the
+/// device-key conversion tests (the same-key binding's oracle).
+pub fn device_key_jwk(key: &siros_verifier_core::mdoc::EcKey) -> Result<Value> {
+    match key {
+        siros_verifier_core::mdoc::EcKey::P256(verifying) => {
+            Ok(ec_jwk("P-256", verifying.to_sec1_bytes().into_vec()))
+        }
+        siros_verifier_core::mdoc::EcKey::P384(verifying) => {
+            Ok(ec_jwk("P-384", verifying.to_sec1_bytes().into_vec()))
+        }
+        // OKP: COSE kty 1, the curve's number at -1, the raw public
+        // key at -2 (RFC 9053 §7). The numbers with JOSE names map;
+        // anything else refuses (never a guessed label).
+        siros_verifier_core::mdoc::EcKey::Okp { crv, key } => {
+            let crv_name = match crv {
+                6 => "Ed25519",
+                7 => "Ed448",
+                other => {
+                    return Err(Error::new(
+                        code::INVALID_INPUT,
+                        format!("the device key's OKP curve {other} carries no JOSE crv name"),
+                    ))
+                }
+            };
+            Ok(json!({
+                "kty": "OKP",
+                "crv": crv_name,
+                "x": siros_issuer_core::sdjwt_issue::b64u(key),
+            }))
+        }
+        // AKP (RFC 9964): the ML-DSA parameter set is a function of
+        // the public key's SIZE (FIPS 204: 1312 ML-DSA-44, 1952
+        // ML-DSA-65, 2592 ML-DSA-87) — the alg member the thumbprint
+        // requires. Any other size refuses naming both.
+        siros_verifier_core::mdoc::EcKey::Akp { key } => {
+            let alg = match key.len() {
+                1312 => "ML-DSA-44",
+                1952 => "ML-DSA-65",
+                2592 => "ML-DSA-87",
+                len => {
+                    return Err(Error::new(
+                        code::INVALID_INPUT,
+                        format!("the device key's AKP size {len} is none of ML-DSA-44/65/87"),
+                    ))
+                }
+            };
+            Ok(json!({
+                "kty": "AKP",
+                "alg": alg,
+                "pub": siros_issuer_core::sdjwt_issue::b64u(key),
+            }))
+        }
+    }
+}
+
+/// The EC JWK members from an uncompressed SEC1 point (0x04 || x ||
+/// y — the coordinate length is the curve's field size).
+fn ec_jwk(crv: &str, sec1: Vec<u8>) -> Value {
+    let bytes: &[u8] = &sec1;
     let coord_len = (bytes.len() - 1) / 2;
     json!({
         "kty": "EC",

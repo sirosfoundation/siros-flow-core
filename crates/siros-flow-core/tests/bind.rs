@@ -90,6 +90,74 @@ fn same_key_compares_the_recorded_holder_keys_by_thumbprint() {
 }
 
 #[test]
+fn same_key_binds_the_okp_and_akp_holder_keys() {
+    // Issue #20: the holder key reaches the binding in ANY of the
+    // campaign's forms — the OKP member set (RFC 8037 §2: kty/crv/x)
+    // and the AKP member set (RFC 9964 §6: kty/alg/pub) thumbprint
+    // through jose-rs exactly as the EC set does. The same key
+    // material matches across credentials; different material does
+    // not — per form.
+    for (form, same, other) in [
+        (
+            "OKP",
+            json!({ "kty": "OKP", "crv": "Ed25519", "x": "same-okp-x" }),
+            json!({ "kty": "OKP", "crv": "Ed25519", "x": "other-okp-x" }),
+        ),
+        (
+            "AKP",
+            json!({ "kty": "AKP", "alg": "ML-DSA-65", "pub": "same-akp-pub" }),
+            json!({ "kty": "AKP", "alg": "ML-DSA-65", "pub": "other-akp-pub" }),
+        ),
+    ] {
+        let mut context = context_with_pid(json!({}), same.clone());
+        context
+            .presentations
+            .get_mut("present-pid")
+            .unwrap()
+            .credentials
+            .insert(
+                "poa".to_owned(),
+                PresentedCredential {
+                    format: "mso_mdoc".to_owned(),
+                    claims: json!({}),
+                    holder_key: Some(same.clone()),
+                },
+            );
+        context
+            .presentations
+            .get_mut("present-pid")
+            .unwrap()
+            .credentials
+            .insert(
+                "sca".to_owned(),
+                PresentedCredential {
+                    format: "mso_mdoc".to_owned(),
+                    claims: json!({}),
+                    holder_key: Some(other.clone()),
+                },
+            );
+
+        let params = json!({
+            "left":  { "step": "present-pid", "credential": "pid", "path": [] },
+            "right": { "step": "present-pid", "credential": "poa", "path": [] },
+        });
+        assert!(
+            SameKey.bind(&context, &params).unwrap().matched,
+            "the same {form} holder key matches"
+        );
+
+        let params = json!({
+            "left":  { "step": "present-pid", "credential": "pid", "path": [] },
+            "right": { "step": "present-pid", "credential": "sca", "path": [] },
+        });
+        assert!(
+            !SameKey.bind(&context, &params).unwrap().matched,
+            "a different {form} holder key mismatches"
+        );
+    }
+}
+
+#[test]
 fn same_key_refuses_a_claim_path_and_a_missing_key_fail_closed() {
     let context = context_with_pid(json!({ "given_name": "A" }), ec_jwk("x"));
 

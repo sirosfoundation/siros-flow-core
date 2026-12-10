@@ -3135,6 +3135,7 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
+ "ciborium",
  "flate2",
  "form_urlencoded",
  "futures-util",
@@ -3164,8 +3165,8 @@ dependencies = [
 
 [[package]]
 name = "siros-issuer-core"
-version = "0.12.0"
-source = "git+https://github.com/sirosfoundation/siros-issuer-core?tag=v0.12.0#d335319ed272c271fe4206aa31b3cc19e432f5a3"
+version = "0.12.1"
+source = "git+https://github.com/sirosfoundation/siros-issuer-core?tag=v0.12.1#ae8c6a5ceca06e9a8a13953b7db7ba5d94b144f9"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -3185,8 +3186,8 @@ dependencies = [
 
 [[package]]
 name = "siros-issuer-service"
-version = "0.12.0"
-source = "git+https://github.com/sirosfoundation/siros-issuer-core?tag=v0.12.0#d335319ed272c271fe4206aa31b3cc19e432f5a3"
+version = "0.12.1"
+source = "git+https://github.com/sirosfoundation/siros-issuer-core?tag=v0.12.1#ae8c6a5ceca06e9a8a13953b7db7ba5d94b144f9"
 dependencies = [
  "aes-gcm",
  "async-stream",
@@ -3222,8 +3223,8 @@ dependencies = [
 
 [[package]]
 name = "siros-verifier-core"
-version = "0.3.2"
-source = "git+https://github.com/sirosfoundation/siros-verifier-core?rev=3ad44b9#3ad44b9f610202b0edacae2d46c368b5e7f7f9a4"
+version = "0.3.3"
+source = "git+https://github.com/sirosfoundation/siros-verifier-core?tag=v0.3.3#56958cb04168e68e63d3f007cd432e28f4495c2b"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
