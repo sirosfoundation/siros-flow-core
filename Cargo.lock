@@ -3165,8 +3165,8 @@ dependencies = [
 
 [[package]]
 name = "siros-issuer-core"
-version = "0.12.1"
-source = "git+https://github.com/sirosfoundation/siros-issuer-core?tag=v0.12.1#ae8c6a5ceca06e9a8a13953b7db7ba5d94b144f9"
+version = "0.12.3"
+source = "git+https://github.com/sirosfoundation/siros-issuer-core?rev=64271cd6a04fe9b0cf5608009160ce12320da631#64271cd6a04fe9b0cf5608009160ce12320da631"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -3186,8 +3186,8 @@ dependencies = [
 
 [[package]]
 name = "siros-issuer-service"
-version = "0.12.1"
-source = "git+https://github.com/sirosfoundation/siros-issuer-core?tag=v0.12.1#ae8c6a5ceca06e9a8a13953b7db7ba5d94b144f9"
+version = "0.12.3"
+source = "git+https://github.com/sirosfoundation/siros-issuer-core?rev=64271cd6a04fe9b0cf5608009160ce12320da631#64271cd6a04fe9b0cf5608009160ce12320da631"
 dependencies = [
  "aes-gcm",
  "async-stream",
@@ -3224,7 +3224,7 @@ dependencies = [
 [[package]]
 name = "siros-verifier-core"
 version = "0.3.3"
-source = "git+https://github.com/sirosfoundation/siros-verifier-core?tag=v0.3.3#56958cb04168e68e63d3f007cd432e28f4495c2b"
+source = "git+https://github.com/sirosfoundation/siros-verifier-core?rev=56958cb04168e68e63d3f007cd432e28f4495c2b#56958cb04168e68e63d3f007cd432e28f4495c2b"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",

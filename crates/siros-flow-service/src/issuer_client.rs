@@ -235,9 +235,12 @@ impl IssuerClient for IssuerCoreClient {
         let Ok(url) = self.backend.join("healthz") else {
             return false;
         };
+        // The chain: this 2s < the healthcheck probe's 3s < Docker's
+        // 5s — the handler always finishes before the probe expires
+        // (a 5s issuer request here could outlast both).
         self.http
             .get(url.as_str())
-            .timeout(std::time::Duration::from_secs(5))
+            .timeout(std::time::Duration::from_secs(2))
             .send()
             .await
             .is_ok_and(|response| response.status().is_success())

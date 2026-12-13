@@ -34,6 +34,21 @@ pub struct App {
 }
 
 pub async fn build(config: &Config) -> Result<App> {
+    // Configuration FIRST, before any I/O: an EMPTY backend word is a
+    // naming mistake, not a presentation-only deployment — the silent
+    // degrade (empty => no backend) would move the failure to the
+    // first issuance step. Refuse at startup, named.
+    if config
+        .issuer
+        .backend_url
+        .as_ref()
+        .is_some_and(|url| url.trim().is_empty())
+    {
+        return Err(Error::configuration(
+            "issuer.backend_url: empty is not a backend — drop the key \
+             (the presentation-only shape) or name a URL",
+        ));
+    }
     // The definitions: every one loads and validates, or startup
     // refuses (fail-closed — a deployment's flow set is reviewed).
     let definitions_dir = config
