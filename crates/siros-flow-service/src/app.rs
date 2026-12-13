@@ -159,15 +159,20 @@ pub async fn build(config: &Config) -> Result<App> {
         embedded_signing = Some(hot_signing);
     }
 
-    // The issuer backend the issuance steps drive: the embedded
-    // issuer when present (the flow drives itself over its own public
-    // backend API), else the configured external backend. The
-    // assertion's aud is the issuer's IDENTIFIER (the normalized form
-    // verify_bearer_assertion compares against), not the raw URL.
+    // The backend the issuance steps drive: the embedded issuer when
+    // present (the flow drives itself over its own public backend
+    // API), else the configured external backend — else NONE (the
+    // presentation-only shape). The old default ("127.0.0.1:8080" —
+    // the flow service ITSELF) made reachable() probe this service's
+    // own /healthz, whose handler probes the backend: the probe
+    // recursed into itself and every standalone health check hung
+    // (issue #25's validation finding). The assertion's aud is the
+    // issuer's IDENTIFIER (the normalized form verify_bearer_assertion
+    // compares against), not the raw URL.
     let backend = match (&config.embedded, &config.issuer.backend_url) {
         (Some(embedded), _) => embedded.issuer.issuer.url.clone(),
         (None, Some(url)) => url.clone(),
-        (None, None) => "http://127.0.0.1:8080".to_owned(),
+        (None, None) => String::new(),
     };
     let audience = config.issuer.audience.clone().unwrap_or_else(|| {
         Url::parse(&backend)
@@ -184,13 +189,22 @@ pub async fn build(config: &Config) -> Result<App> {
         .integrator_key_path
         .clone()
         .unwrap_or_else(|| "config/integrator.jwk".to_owned());
-    let issuer: Arc<dyn IssuerClient> = Arc::new(IssuerCoreClient::new(
-        Url::parse(&backend)
-            .map_err(|e| Error::configuration(format!("the issuer backend: {e}")))?,
-        audience,
-        integrator_id,
-        &key_path,
-    )?);
+    let issuer: Arc<dyn IssuerClient> = if backend.is_empty() {
+        // Presentation-only: no backend to drive (the old fictional
+        // default recursed the health probe into itself — #25's
+        // validation finding). The integrator key still loads above
+        // (the config names it; a deployment naming it without a
+        // backend is a presentation-only deployment).
+        Arc::new(IssuerCoreClient::unconfigured())
+    } else {
+        Arc::new(IssuerCoreClient::new(
+            Url::parse(&backend)
+                .map_err(|e| Error::configuration(format!("the issuer backend: {e}")))?,
+            audience,
+            integrator_id,
+            &key_path,
+        )?)
+    };
 
     let state = Arc::new(FlowServiceState {
         definitions,
