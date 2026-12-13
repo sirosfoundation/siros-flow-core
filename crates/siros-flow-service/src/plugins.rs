@@ -241,7 +241,16 @@ impl IdTokenPlugin {
                 }
                 KeySource::Discovered(Box::new(DiscoveredJwks {
                     uri,
+                    // §10.4: redirects REFUSED outright. No
+                    // approved-destination allowlist exists in this
+                    // deployment's config, so any redirect is an
+                    // unapproved hop — and a 307/308 would forward the
+                    // request's body (subject inputs) to the redirect
+                    // target, so capping hops does not stop subject
+                    // data leaving for an internal destination. The
+                    // only honest shape today: never redirect.
                     client: reqwest::Client::builder()
+                        .redirect(reqwest::redirect::Policy::none())
                         .build()
                         .map_err(|e| Error::configuration(format!("plugins.token {}: {e}", cfg.name)))?,
                     cache: std::sync::RwLock::new(None),
@@ -558,6 +567,11 @@ impl HttpJsonPlugin {
             )));
         }
         let client = reqwest::Client::builder()
+            // §10.4: redirects REFUSED outright — no approved-
+            // destination allowlist exists, and a 307/308 would
+            // forward the POSTed subject inputs to the redirect
+            // target. The only honest shape today: never redirect.
+            .redirect(reqwest::redirect::Policy::none())
             .build()
             .map_err(|e| Error::configuration(format!("plugins.fetch {}: {e}", cfg.name)))?;
         Ok(Self {

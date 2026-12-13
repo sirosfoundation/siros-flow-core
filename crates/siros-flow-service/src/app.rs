@@ -531,14 +531,23 @@ async fn build_embedded_issuer(
                         hot_signing.clone(),
                     )),
                 };
-            Arc::new(
-                siros_issuer_service::status::SirosStatusClient::from_config(
-                    status_cfg,
-                    assertion_signer,
-                    config.issuer.url.clone(),
-                )
-                .map_err(|e| Error::configuration(e.to_string()))?,
+            let client = siros_issuer_service::status::SirosStatusClient::from_config(
+                status_cfg,
+                assertion_signer,
+                config.issuer.url.clone(),
             )
+            .map_err(|e| Error::configuration(e.to_string()))?;
+            // Only the hot snapshot signer with assertion authentication
+            // has a mutable generation window. A dedicated key or static
+            // bearer token must not queue unrelated network operations
+            // behind this mutex (whose wait is outside the HTTP timeout).
+            if status_cfg.assertion_jwk_path.is_none() && status_cfg.static_token_path.is_none() {
+                Arc::new(crate::snapshot_signer::SerializedStatusAllocator::new(
+                    Arc::new(client),
+                ))
+            } else {
+                Arc::new(client)
+            }
         }
         None if status_mode == "local" => {
             // The in-process list: one shared list, random indices —
