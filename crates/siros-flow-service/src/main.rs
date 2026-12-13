@@ -9,9 +9,30 @@ use siros_flow_core::{Error, Result};
 use siros_flow_service::config::Config;
 
 fn main() {
-    let config_path = std::env::args()
-        .nth(1)
-        .unwrap_or_else(|| "config.toml".to_owned());
+    let mut args = std::env::args();
+    let _program = args.next();
+    // Issue #25: `siros-flow-service healthcheck` is the container
+    // probe — the scratch image carries no curl, so the binary probes
+    // its own /healthz over plain localhost HTTP (std-only: no TLS, no
+    // new deps, fully static-friendly — the issuer service's design,
+    // the family's images behaving the same). Everything else is the
+    // config path, exactly as before.
+    match args.next() {
+        Some(word) if word == "healthcheck" => {
+            // The probe's optional address word (the issuer service's
+            // shape): `siros-flow-service healthcheck [host:port]`,
+            // defaulting to the image's bind.
+            std::process::exit(siros_flow_service::healthcheck::probe(
+                std::env::args().nth(2).as_deref(),
+            ));
+        }
+        Some(config_path) => run_service(&config_path),
+        None => run_service("config.toml"),
+    }
+}
+
+fn run_service(config_path: &str) {
+    let config_path = config_path.to_owned();
     let runtime = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()

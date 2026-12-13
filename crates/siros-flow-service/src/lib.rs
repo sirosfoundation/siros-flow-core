@@ -20,6 +20,7 @@ pub use store::{ArmedStep, FlowRecord, FlowStore, MemoryFlowStore};
 pub mod app;
 pub mod config;
 pub mod driver;
+pub mod healthcheck;
 pub mod http;
 pub mod issuer_client;
 pub mod keys;
