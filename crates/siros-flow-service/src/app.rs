@@ -359,6 +359,17 @@ async fn build_embedded_issuer(
     flow_config: &Config,
     status_mode: &str,
 ) -> Result<EmbeddedIssuer> {
+    // The embedded builder bypasses upstream Config::validate, so apply
+    // its response-encryption curve gate HERE, before any catalog I/O:
+    // absent = P-256, "P-384" = the readiness arm; everything else is
+    // a startup configuration error, not a request-time surprise.
+    if let Some(curve) = &config.signing.response_encryption_curve {
+        if curve != "P-384" {
+            return Err(Error::configuration(format!(
+                "issuer.embedded.signing.response_encryption_curve {curve:?} is none of absent (P-256), \"P-384\""
+            )));
+        }
+    }
     let catalog_source = siros_issuer_service::fetch::CatalogSource::from_config(&config.catalog)
         .map_err(|e| Error::configuration(e.to_string()))?;
     // Await the catalog (a network load when mirrors are configured —
@@ -487,6 +498,9 @@ async fn build_embedded_issuer(
             siros_issuer_core::signer::JwkSigner::new(jwk)
                 .map_err(|e| Error::configuration(e.to_string()))?,
         );
+        let credential = Arc::new(siros_issuer_service::signers::AlgTaggedSigner::new(
+            credential,
+        ));
         let credential_chain = match &config.signing.cert_chain_path {
             Some(path) => pem_chain_to_der(&path.display().to_string())?,
             None => Vec::new(),
@@ -654,6 +668,7 @@ async fn build_embedded_issuer(
         // deployment whose wallets speak encryption flips this. The
         // to_wallet floor holds EITHER way, endpoint-enforced.
         response_encryption_required: false,
+        response_encryption_curve: config.signing.response_encryption_curve.clone(),
         // Issue #41 (issuer-core's response display members): OFF for
         // the embedded issuer — the flow deployments' responses keep
         // the closed member set until their catalog documents carry

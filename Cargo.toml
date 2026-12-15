@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/siros-flow-core", "crates/siros-flow-service"]
 
 [workspace.package]
-version = "0.1.1"
+version = "0.1.2"
 edition = "2021"
 license = "BSD-2-Clause"
 repository = "https://github.com/sirosfoundation/siros-flow-core"
@@ -13,8 +13,8 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 serde_yaml = "0.9"
 sha2 = { version = "0.11", default-features = false }
-jose-rs = { version = "0.10", default-features = false }
-kryptering = "0.7"
+jose-rs = { version = "0.14", default-features = false }
+kryptering = "0.8.3"
 p256 = { version = "0.14", features = ["ecdsa", "pkcs8"] }
 p384 = { version = "0.14", features = ["ecdsa", "pkcs8"] }
 getrandom = "0.3"
@@ -29,17 +29,16 @@ tokio = { version = "1", features = ["macros", "rt-multi-thread", "time", "net",
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls", "stream"] }
 url = "2"
 toml = "0.8"
-# Rev-spelled family-wide (the #82 posture): tags move (v0.3.3 moved
-# twice in one day), a fresh resolve re-resolves a moved tag, and the
-# rev is the immutable record. issuer-core v0.12.3 (= 64271cd) carries
-# the same rev spelling for its own verifier pin — ONE spec (rev =
-# 56958cb = tag v0.3.3) family-wide, so no second package identity for
-# the same commit exists anywhere (cargo keys the package on the
-# source spec: a tag spec here against issuer-core's rev spec forked
-# the crate instance, `&Catalog` vs `&Arc<Catalog>` — verified live).
-siros-issuer-core = { git = "https://github.com/sirosfoundation/siros-issuer-core", rev = "64271cd6a04fe9b0cf5608009160ce12320da631" }
-siros-issuer-service = { git = "https://github.com/sirosfoundation/siros-issuer-core", rev = "64271cd6a04fe9b0cf5608009160ce12320da631" }
-siros-verifier-core = { git = "https://github.com/sirosfoundation/siros-verifier-core", rev = "56958cb04168e68e63d3f007cd432e28f4495c2b" }
+# Rev-spelled family-wide (the #82 posture): tags move, a fresh resolve
+# re-resolves a moved tag, and the rev is the immutable record. issuer-core
+# v0.17.1 (= 5e05e92) carries the same SHORT rev spelling for its own
+# verifier pin — ONE spec (rev = d795130, including v0.3.4 + #168/#169)
+# family-wide, so no second package identity exists anywhere (cargo keys
+# the package on the source spec: full-vs-short rev spelling forks the
+# crate instance, `&Catalog` vs `&Arc<Catalog>` — verified live).
+siros-issuer-core = { git = "https://github.com/sirosfoundation/siros-issuer-core", rev = "5e05e9279c2562553e66087517e119e721de221d" }
+siros-issuer-service = { git = "https://github.com/sirosfoundation/siros-issuer-core", rev = "5e05e9279c2562553e66087517e119e721de221d" }
+siros-verifier-core = { git = "https://github.com/sirosfoundation/siros-verifier-core", rev = "d795130" }
 
 [profile.release]
 lto = true

@@ -104,6 +104,7 @@ pub fn issuer_app_state(
         pre_authorized_client_auth: siros_issuer_service::config::PreAuthorizedClientAuth::Required,
         refresh_token: None,
         response_encryption_required,
+        response_encryption_curve: None,
         emit_credential_metadata_on_response: false,
         // v0.5.0 (deployability): the neutral test posture — the
         // shipped session TTL defaults, unlimited concurrency, the
@@ -128,7 +129,9 @@ pub fn issuer_app_state(
         // v0.7.0: the four signing members are ONE hot-reload set.
         signing: siros_issuer_service::credentials::HotSigning::from_set(
             siros_issuer_service::credentials::SigningSet {
-                credential: Arc::new(signer),
+                credential: Arc::new(siros_issuer_service::signers::AlgTaggedSigner::new(
+                    Arc::new(signer),
+                )),
                 credential_chain: cert_chain_der,
                 metadata: None,
                 request_encryption_jwk: None,

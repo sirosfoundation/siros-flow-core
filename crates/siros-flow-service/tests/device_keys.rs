@@ -95,6 +95,7 @@ fn the_okp_ed25519_device_key_carries_the_campaigns_kid() {
     let x = siros_issuer_core::sdjwt_issue::b64u_decode(generated.x.as_deref().unwrap()).unwrap();
     let jwk_value = cose_device_key_jwk(C::Map(vec![
         (C::Integer(1.into()), C::Integer(1.into())),
+        (C::Integer(3.into()), C::Integer((-19).into())),
         (C::Integer((-1).into()), C::Integer(6.into())),
         (C::Integer((-2).into()), C::Bytes(x)),
     ]));
@@ -121,6 +122,7 @@ fn the_okp_ed448_device_key_maps_its_members() {
     let key: Vec<u8> = (0u8..57).collect();
     let jwk_value = cose_device_key_jwk(C::Map(vec![
         (C::Integer(1.into()), C::Integer(1.into())),
+        (C::Integer(3.into()), C::Integer((-53).into())),
         (C::Integer((-1).into()), C::Integer(7.into())),
         (C::Integer((-2).into()), C::Bytes(key.clone())),
     ]));
@@ -135,11 +137,30 @@ fn the_okp_ed448_device_key_maps_its_members() {
 }
 
 #[test]
+fn legacy_eddsa_alg_is_accepted_for_both_okp_curves() {
+    // RFC 9053's polymorphic EdDSA (-8) is deprecated by RFC 9864 but
+    // remains an explicit compatibility posture: the curve member still
+    // determines which Edwards key this is. Fully-specified -19/-53 are
+    // the preferred declarations used by the main fixtures.
+    for (crv, key) in [(6, vec![0u8; 32]), (7, vec![0u8; 57])] {
+        let jwk_value = cose_device_key_jwk(C::Map(vec![
+            (C::Integer(1.into()), C::Integer(1.into())),
+            (C::Integer(3.into()), C::Integer((-8).into())),
+            (C::Integer((-1).into()), C::Integer(crv.into())),
+            (C::Integer((-2).into()), C::Bytes(key)),
+        ]));
+        assert_eq!(jwk_value["kty"], "OKP");
+        assert_eq!(jwk_value["crv"], if crv == 6 { "Ed25519" } else { "Ed448" });
+    }
+}
+
+#[test]
 fn an_okp_curve_with_no_jose_name_refuses() {
     // COSE curve 9 carries no JOSE crv name — the conversion refuses
     // naming the number, never a guessed label.
     let cose = C::Map(vec![
         (C::Integer(1.into()), C::Integer(1.into())),
+        (C::Integer(3.into()), C::Integer((-19).into())),
         (C::Integer((-1).into()), C::Integer(9.into())),
         (C::Integer((-2).into()), C::Bytes(vec![0u8; 32])),
     ]);
@@ -158,14 +179,15 @@ fn the_akp_device_key_maps_every_ml_dsa_parameter_set() {
     // one parameter set. Table-driven across all three, because the
     // alg member IS part of the key's thumbprint — a wrong mapping
     // would change binding identity without failing anything else.
-    for (size, alg) in [
-        (1312usize, "ML-DSA-44"),
-        (1952, "ML-DSA-65"),
-        (2592, "ML-DSA-87"),
+    for (size, alg, cose_alg) in [
+        (1312usize, "ML-DSA-44", -48),
+        (1952, "ML-DSA-65", -49),
+        (2592, "ML-DSA-87", -50),
     ] {
         let key: Vec<u8> = (0..size).map(|i| (i % 251) as u8).collect();
         let jwk_value = cose_device_key_jwk(C::Map(vec![
             (C::Integer(1.into()), C::Integer(7.into())),
+            (C::Integer(3.into()), C::Integer(cose_alg.into())),
             (C::Integer((-1).into()), C::Bytes(key.clone())),
         ]));
         assert_eq!(jwk_value["kty"], "AKP", "size {size}");
@@ -232,11 +254,73 @@ fn the_akp_device_key_maps_every_ml_dsa_parameter_set() {
 }
 
 #[test]
+fn the_okp_alg_declaration_is_required_and_checked() {
+    // Ed448's fully-specified COSE alg is -53 (RFC 9864 §2.2). A missing
+    // declaration and Ed25519's -19 are both refused; legacy EdDSA -8 is
+    // covered separately as an explicit compatibility posture.
+    for (label, cose) in [
+        (
+            "missing",
+            C::Map(vec![
+                (C::Integer(1.into()), C::Integer(1.into())),
+                (C::Integer((-1).into()), C::Integer(7.into())),
+                (C::Integer((-2).into()), C::Bytes(vec![0u8; 57])),
+            ]),
+        ),
+        (
+            "mismatched",
+            C::Map(vec![
+                (C::Integer(1.into()), C::Integer(1.into())),
+                (C::Integer(3.into()), C::Integer((-19).into())),
+                (C::Integer((-1).into()), C::Integer(7.into())),
+                (C::Integer((-2).into()), C::Bytes(vec![0u8; 57])),
+            ]),
+        ),
+    ] {
+        let ec_key = siros_verifier_core::mdoc::cose_key_for_test(&cose)
+            .expect("the verifier parses the declaration");
+        let error = siros_flow_service::presentation::device_key_jwk(&ec_key)
+            .expect_err("an absent or wrong OKP alg refuses");
+        assert!(error.message.contains("alg"), "{label}: {error}");
+    }
+}
+
+#[test]
+fn the_akp_alg_declaration_is_required_and_checked() {
+    // ML-DSA-44 requires COSE alg -48 (RFC 9964 §8.1.1). The key size
+    // alone must not rescue a missing or contradictory declaration.
+    for (label, cose) in [
+        (
+            "missing",
+            C::Map(vec![
+                (C::Integer(1.into()), C::Integer(7.into())),
+                (C::Integer((-1).into()), C::Bytes(vec![0u8; 1312])),
+            ]),
+        ),
+        (
+            "mismatched",
+            C::Map(vec![
+                (C::Integer(1.into()), C::Integer(7.into())),
+                (C::Integer(3.into()), C::Integer((-49).into())),
+                (C::Integer((-1).into()), C::Bytes(vec![0u8; 1312])),
+            ]),
+        ),
+    ] {
+        let ec_key = siros_verifier_core::mdoc::cose_key_for_test(&cose)
+            .expect("the verifier parses the declaration");
+        let error = siros_flow_service::presentation::device_key_jwk(&ec_key)
+            .expect_err("an absent or wrong AKP alg refuses");
+        assert!(error.message.contains("alg"), "{label}: {error}");
+    }
+}
+
+#[test]
 fn an_akp_key_of_no_ml_dsa_size_refuses() {
     // A size that is none of 1312/1952/2592 refuses naming the size —
     // the alg member the thumbprint requires cannot be derived.
     let cose = C::Map(vec![
         (C::Integer(1.into()), C::Integer(7.into())),
+        (C::Integer(3.into()), C::Integer((-48).into())),
         (C::Integer((-1).into()), C::Bytes(vec![0u8; 64])),
     ]);
     let ec_key = siros_verifier_core::mdoc::cose_key_for_test(&cose)
