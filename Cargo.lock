@@ -3158,7 +3158,9 @@ dependencies = [
  "siros-verifier-core",
  "thiserror",
  "tokio",
+ "tokio-stream",
  "toml 0.8.23",
+ "tower 0.5.3",
  "url",
  "urlencoding",
 ]
@@ -3526,6 +3528,7 @@ dependencies = [
  "futures-core",
  "pin-project-lite",
  "tokio",
+ "tokio-util",
 ]
 
 [[package]]

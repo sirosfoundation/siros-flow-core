@@ -80,6 +80,12 @@ pub fn routes(state: Arc<FlowServiceState>) -> axum::Router {
             axum::routing::get(instance_events),
         )
         .with_state(state)
+        // The body budget (the embedded issuer's 2 MiB discipline,
+        // extended to the flow surface): a wallet's response carries
+        // credential documents — bounded, never an unbounded POST into
+        // memory. The flow-response route's form body is the largest
+        // legitimate payload (SD-JWT/mdoc documents, ~a few hundred KB).
+        .layer(axum::extract::DefaultBodyLimit::max(2 * 1024 * 1024))
         // The wallet-facing routes are cross-origin by design: the
         // wallet frontend fetches the request object and POSTs the
         // response from ITS origin to this service (the same CORS
@@ -329,11 +335,20 @@ async fn instance_events(
 
     // The stream: poll the store, emit events past the cursor, close
     // on a final state. Built over ANY FlowStore (the trait unchanged
-    // — the poll lives in the handler, not the store).
+    // — the poll lives in the handler, not the store). The idle
+    // deadline RESETS on each event produced (the 60s is a silence
+    // window, not a hard cap — an active stream never dies); the
+    // driver CANCELS when the receiver closes (a disconnected client
+    // releases the poll loop immediately, not after the deadline).
     let state_for_stream = state.clone();
     let stream = futures_util::stream::unfold(
-        (state_for_stream, instance, last_event_id),
-        |(state, instance, mut cursor)| async move {
+        (
+            state_for_stream,
+            instance,
+            last_event_id,
+            std::time::Instant::now(),
+        ),
+        |(state, instance, mut cursor, mut last_progress)| async move {
             loop {
                 let Ok(Some(record)) = state.store.get(&instance).await else {
                     // Gone (expired + swept): the stream ends.
@@ -353,14 +368,20 @@ async fn instance_events(
                         })
                     );
                     cursor += 1;
+                    last_progress = std::time::Instant::now();
                     let bytes = axum::body::Bytes::from(frame);
                     return Some((
                         Ok::<_, std::convert::Infallible>(bytes),
-                        (state, instance, cursor),
+                        (state, instance, cursor, last_progress),
                     ));
                 }
                 if record.instance.state.is_final() {
                     // Final state + every event delivered: close.
+                    return None;
+                }
+                // Idle cap: nothing new for a bounded stretch — close
+                // (the client that never reads must not hold the task).
+                if last_progress.elapsed() > std::time::Duration::from_secs(60) {
                     return None;
                 }
                 // Wait for the next poll tick.
@@ -369,11 +390,56 @@ async fn instance_events(
         },
     );
 
+    // The driver: feed a channel, reset the idle deadline on each
+    // event, CANCEL on receiver close, and bound the SEND too — a
+    // backpressured client (buffers full) must not hold the task
+    // past the idle window.
+    let (tx, rx) = tokio::sync::mpsc::channel::<axum::body::Bytes>(16);
+    tokio::spawn(async move {
+        use futures_util::StreamExt as _;
+        let mut stream = std::pin::pin!(stream);
+        loop {
+            // The idle deadline: resets per event, and races the
+            // receiver's close (a disconnected client releases the
+            // poll loop immediately, even mid-interval).
+            let next = tokio::select! {
+                biased;
+                _ = tx.closed() => break,
+                next = tokio::time::timeout(std::time::Duration::from_secs(60), stream.next()) => next,
+            };
+            match next {
+                Ok(Some(Ok(bytes))) => {
+                    // The send is bounded too: a full channel cannot
+                    // stall the driver past the window.
+                    let sent =
+                        tokio::time::timeout(std::time::Duration::from_secs(5), tx.send(bytes))
+                            .await;
+                    if sent.is_err() || sent.unwrap().is_err() {
+                        break;
+                    }
+                }
+                Ok(Some(Err(_))) | Ok(None) => break,
+                Err(_) => {
+                    // The silence deadline fired: the driver ends (the
+                    // channel closes, the response body ends).
+                    break;
+                }
+            }
+        }
+    });
+
     let mut response = axum::response::Response::builder()
         .status(axum::http::StatusCode::OK)
         .header("content-type", "text/event-stream")
         .header("cache-control", "no-store")
-        .body(axum::body::Body::from_stream(stream))
+        .body(axum::body::Body::from_stream(futures_util::stream::unfold(
+            rx,
+            |mut rx| async move {
+                rx.recv()
+                    .await
+                    .map(|bytes| (Ok::<_, std::convert::Infallible>(bytes), rx))
+            },
+        )))
         .expect("the SSE response builds");
     response
         .headers_mut()
