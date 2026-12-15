@@ -3118,7 +3118,7 @@ dependencies = [
 
 [[package]]
 name = "siros-flow-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "jose-rs",
  "serde",
@@ -3131,7 +3131,7 @@ dependencies = [
 
 [[package]]
 name = "siros-flow-service"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "async-trait",
  "axum",
