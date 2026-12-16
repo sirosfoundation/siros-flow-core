@@ -1234,3 +1234,60 @@ impl RecordingStore {
         self.handles.lock().await.clone()
     }
 }
+
+/// The embedded builder bypasses upstream Config::validate, so its
+/// response-encryption curve gate must fire at startup, before catalog
+/// I/O or request construction (issuer-core's absent/P-384 vocabulary).
+#[tokio::test]
+async fn an_unsupported_response_encryption_curve_refuses_at_startup() {
+    let (keys, chain_path) = test_keys("bad-response-curve", "P-256");
+    let (testdata, flows) = repo_paths();
+    let idp_key_path = public_key_file("bad-response-curve-idp");
+    let config = Config::from_toml_str(&format!(
+        r#"
+[service]
+public_url = "http://127.0.0.1:8790"
+
+[definitions]
+dir = "{flows}"
+
+[signing]
+jwk_path = "{verifier_key_path}"
+cert_chain_path = "{chain_path}"
+
+[issuer]
+integrator_id = "https://flow.local/integrator"
+integrator_key_path = "{integrator_key_path}"
+
+[[plugins.token]]
+name = "idp"
+key_path = "{idp_key_path}"
+issuer = "https://idp.example.org"
+audience = "http://127.0.0.1:8790"
+
+[embedded.issuer]
+url = "http://127.0.0.1:8790"
+
+[embedded.catalog]
+static_dir = "{testdata}/ts11"
+refresh_seconds = 0
+
+[embedded.signing]
+jwk_path = "{issuer_key_path}"
+response_encryption_curve = "P-521"
+"#,
+        verifier_key_path = keys.verifier_key_path,
+        integrator_key_path = keys.integrator_key_path,
+        issuer_key_path = keys.issuer_key_path,
+    ))
+    .unwrap();
+
+    let error = match build(&config).await {
+        Ok(_) => panic!("P-521 is outside the embedded response-encryption vocabulary"),
+        Err(error) => error,
+    };
+    assert!(
+        error.message.contains("response_encryption_curve") && error.message.contains("P-384"),
+        "{error}"
+    );
+}

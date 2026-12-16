@@ -149,6 +149,9 @@ pub fn arm_presentation(
         // data when the profile asks for it.
         verifier_info: None,
         wrprc: None,
+        // Preserve the pre-v0.17 posture: P-256 response encryption
+        // unless the flow config grows an explicit curve knob.
+        response_encryption_curve: None,
     };
     // The carrier decides how the request reaches the wallet (§7) and
     // the response mode how the answer comes back (§6.1): the
@@ -330,11 +333,12 @@ pub fn verify_presentation(
 /// form maps to its JOSE members and its thumbprint's required set
 /// (the campaign's member table, agreeing across the family):
 /// EC → kty/crv/x/y (RFC 7518 §6.2), OKP → kty/crv/x (RFC 8037 §2),
-/// AKP → kty/alg/pub (RFC 9964 §6 — the ML-DSA parameter set, and
-/// therefore the alg member, is a function of the public key's size).
-/// Fallible: an OKP curve number with no JOSE name, or an AKP key of
-/// no ML-DSA size, refuses naming the value. Public for the
-/// device-key conversion tests (the same-key binding's oracle).
+/// AKP → kty/alg/pub (RFC 9964 §6). The COSE alg declaration (label 3)
+/// is required and cross-checked against the OKP curve or AKP parameter
+/// set; missing and mismatched declarations refuse. Fallible: an OKP
+/// curve number with no JOSE name, or an AKP key of no ML-DSA size,
+/// refuses naming the value. Public for the device-key conversion tests
+/// (the same-key binding's oracle).
 pub fn device_key_jwk(key: &siros_verifier_core::mdoc::EcKey) -> Result<Value> {
     match key {
         siros_verifier_core::mdoc::EcKey::P256(verifying) => {
@@ -346,10 +350,10 @@ pub fn device_key_jwk(key: &siros_verifier_core::mdoc::EcKey) -> Result<Value> {
         // OKP: COSE kty 1, the curve's number at -1, the raw public
         // key at -2 (RFC 9053 §7). The numbers with JOSE names map;
         // anything else refuses (never a guessed label).
-        siros_verifier_core::mdoc::EcKey::Okp { crv, key } => {
-            let crv_name = match crv {
-                6 => "Ed25519",
-                7 => "Ed448",
+        siros_verifier_core::mdoc::EcKey::Okp { alg, crv, key } => {
+            let (crv_name, fully_specified_alg) = match crv {
+                6 => ("Ed25519", -19),
+                7 => ("Ed448", -53),
                 other => {
                     return Err(Error::new(
                         code::INVALID_INPUT,
@@ -357,6 +361,17 @@ pub fn device_key_jwk(key: &siros_verifier_core::mdoc::EcKey) -> Result<Value> {
                     ))
                 }
             };
+            // RFC 9864 §2.2's fully-specified identifiers are preferred;
+            // legacy polymorphic EdDSA (-8) remains accepted explicitly
+            // for existing deployments, with the curve checked above.
+            if *alg != Some(fully_specified_alg) && *alg != Some(-8) {
+                return Err(Error::new(
+                    code::INVALID_INPUT,
+                    format!(
+                        "the device key's OKP alg {alg:?} does not match {crv_name} (COSE alg {fully_specified_alg}, or legacy EdDSA -8)"
+                    ),
+                ));
+            }
             Ok(json!({
                 "kty": "OKP",
                 "crv": crv_name,
@@ -367,11 +382,11 @@ pub fn device_key_jwk(key: &siros_verifier_core::mdoc::EcKey) -> Result<Value> {
         // the public key's SIZE (FIPS 204: 1312 ML-DSA-44, 1952
         // ML-DSA-65, 2592 ML-DSA-87) — the alg member the thumbprint
         // requires. Any other size refuses naming both.
-        siros_verifier_core::mdoc::EcKey::Akp { key } => {
-            let alg = match key.len() {
-                1312 => "ML-DSA-44",
-                1952 => "ML-DSA-65",
-                2592 => "ML-DSA-87",
+        siros_verifier_core::mdoc::EcKey::Akp { alg, key } => {
+            let (alg_name, expected_alg) = match key.len() {
+                1312 => ("ML-DSA-44", -48),
+                1952 => ("ML-DSA-65", -49),
+                2592 => ("ML-DSA-87", -50),
                 len => {
                     return Err(Error::new(
                         code::INVALID_INPUT,
@@ -379,9 +394,17 @@ pub fn device_key_jwk(key: &siros_verifier_core::mdoc::EcKey) -> Result<Value> {
                     ))
                 }
             };
+            if *alg != Some(expected_alg) {
+                return Err(Error::new(
+                    code::INVALID_INPUT,
+                    format!(
+                        "the device key's AKP alg {alg:?} does not match {alg_name} (COSE alg {expected_alg})"
+                    ),
+                ));
+            }
             Ok(json!({
                 "kty": "AKP",
-                "alg": alg,
+                "alg": alg_name,
                 "pub": siros_issuer_core::sdjwt_issue::b64u(key),
             }))
         }

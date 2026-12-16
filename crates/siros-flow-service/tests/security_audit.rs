@@ -21,7 +21,9 @@ fn test_signer(kid: &str) -> siros_issuer_core::signer::JwkSigner {
 fn hot_with_key_file(kid: &str, path: &std::path::Path) -> Arc<HotSigning> {
     let signer = test_signer(kid);
     let set = SigningSet {
-        credential: Arc::new(signer),
+        credential: Arc::new(siros_issuer_service::signers::AlgTaggedSigner::new(
+            Arc::new(signer),
+        )),
         credential_chain: Vec::new(),
         metadata: None,
         request_encryption_jwk: None,
