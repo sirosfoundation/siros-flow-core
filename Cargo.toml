@@ -39,6 +39,7 @@ toml = "0.8"
 siros-issuer-core = { git = "https://github.com/sirosfoundation/siros-issuer-core", rev = "5e05e9279c2562553e66087517e119e721de221d" }
 siros-issuer-service = { git = "https://github.com/sirosfoundation/siros-issuer-core", rev = "5e05e9279c2562553e66087517e119e721de221d" }
 siros-verifier-core = { git = "https://github.com/sirosfoundation/siros-verifier-core", rev = "d795130" }
+siros-set = { git = "https://github.com/sirosfoundation/siros-set", rev = "280e446" }
 
 [profile.release]
 lto = true

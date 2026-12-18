@@ -216,10 +216,20 @@ pub async fn build(config: &Config) -> Result<App> {
             Url::parse(&backend)
                 .map_err(|e| Error::configuration(format!("the issuer backend: {e}")))?,
             audience,
-            integrator_id,
+            integrator_id.clone(),
             &key_path,
         )?)
     };
+
+    // One process-wide SET emitter, sharing the request-object signer
+    // through the presentation adapter. Absent [audit] means no emission.
+    let audit = crate::audit::Audit::from_config(
+        &config.audit,
+        Arc::new(crate::presentation::KrypteringSignerAdapter {
+            inner: verifier_signer.clone(),
+        }),
+        &integrator_id,
+    )?;
 
     let state = Arc::new(FlowServiceState {
         definitions,
@@ -242,6 +252,7 @@ pub async fn build(config: &Config) -> Result<App> {
         bind_registry,
         token_registry,
         fetch_registry,
+        audit,
         embedded_catalog,
     });
 

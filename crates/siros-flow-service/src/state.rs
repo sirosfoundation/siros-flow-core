@@ -57,6 +57,9 @@ pub struct FlowServiceState {
     /// `fetch` steps may reference, each declaring its input
     /// surface (§6.5).
     pub fetch_registry: crate::plugins::FetchRegistry,
+    /// The optional RFC 8417 audit emitter (one per process, shared by
+    /// every driver transition; absent means no emission).
+    pub audit: Option<crate::audit::Audit>,
     /// The embedded issuer's loaded catalog, when the deployment
     /// embeds one — the START-time validation surface (issue #11):
     /// a flow whose `issuance` steps name credentials the catalog

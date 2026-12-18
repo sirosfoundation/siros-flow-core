@@ -141,6 +141,7 @@ async fn a_disconnected_client_releases_the_poll_loop() {
         // is that reads STOP — observed on the wrapper's own counter).
         std::sync::Arc::new(siros_flow_service::state::FlowServiceState {
             store: counting.clone(),
+            audit: None,
             ..std::sync::Arc::try_unwrap(state)
                 .unwrap_or_else(|_| panic!("the state is uniquely owned"))
         })

@@ -964,6 +964,15 @@ Carried up from issuer-core, unchanged in spirit:
    primitive refusal.
 6. **Signing through the Signer interface** — issuance inside flows uses
    issuer-core's signer (HSM-capable); flow-core adds no signing of its own.
+7. **Audit events carry identifiers only** (issue #31): the optional
+   `[audit]` section enables one process-wide RFC 8417 SET emitter over
+   the request-object signer. The driver emits
+   `urn:siros:audit:flow:transitioned` after persisted lifecycle and
+   fetch outcomes with the flow id, from/to states, and outcome token —
+   never claim values, provider payloads, or token material. Delivery
+   errors propagate; `fail_closed` selects whether the audited operation
+   refuses. Invalid destinations refuse startup, and `https://` is
+   refused as unimplemented rather than silently falling back.
 
 ---
 

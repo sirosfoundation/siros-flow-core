@@ -25,8 +25,9 @@ pub const LANGUAGE_VERSION: u32 = 1;
 
 // ─── The typed definition ─────────────────────────────────────────────────
 
-/// A validated flow definition. All maps are `BTreeMap` so the
-/// canonical JSON (and thus the digest) is deterministic.
+/// A validated flow definition. Typed maps are `BTreeMap`; free-form
+/// JSON objects sort recursively during canonicalization, so the digest
+/// is deterministic regardless of serde_json's map implementation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FlowDefinition {
@@ -485,13 +486,52 @@ impl FlowDefinition {
     /// input (BTreeMap ordering; §5.4, §9). This is the identity the
     /// PDP evidence pins.
     pub fn digest(&self) -> String {
-        let canonical = serde_json::to_vec(self).expect("the typed definition serializes");
+        let mut normalized = self.clone();
+        for step in &mut normalized.steps {
+            match step {
+                Step::Presentation(presentation) => {
+                    for query in &mut presentation.request {
+                        for value in query.meta.values_mut() {
+                            *value = canonical_json(value.clone());
+                        }
+                    }
+                }
+                Step::Bind(bind) => bind.params = canonical_json(bind.params.clone()),
+                Step::Store(store) => store.value = canonical_json(store.value.clone()),
+                Step::Token(token) => token.params = canonical_json(token.params.clone()),
+                Step::Issuance(_) | Step::Fetch(_) | Step::Notify(_) | Step::End => {}
+            }
+        }
+        let canonical = serde_json::to_vec(&normalized).expect("canonical JSON");
         let digest: [u8; 32] = Sha256::digest(&canonical).into();
         let mut out = String::with_capacity(64);
         for byte in digest {
             out.push_str(&format!("{byte:02x}"));
         }
         out
+    }
+}
+
+/// Canonical JSON independent of serde_json's map feature: object keys
+/// sort recursively, arrays retain their order. `siros-set` enables
+/// `preserve_order` workspace-wide, so relying on the default BTreeMap
+/// would silently change every definition's identity (design §5.4).
+fn canonical_json(value: serde_json::Value) -> serde_json::Value {
+    match value {
+        serde_json::Value::Object(map) => {
+            let mut entries: Vec<_> = map.into_iter().collect();
+            entries.sort_by(|left, right| left.0.cmp(&right.0));
+            serde_json::Value::Object(
+                entries
+                    .into_iter()
+                    .map(|(key, value)| (key, canonical_json(value)))
+                    .collect(),
+            )
+        }
+        serde_json::Value::Array(values) => {
+            serde_json::Value::Array(values.into_iter().map(canonical_json).collect())
+        }
+        scalar => scalar,
     }
 }
 
