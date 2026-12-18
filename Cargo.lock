@@ -1196,6 +1196,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ed5909b6e89a2db4456e54cd5f673791d7eca6732202bbf2a9cc504fe2f9b84a"
 
 [[package]]
+name = "hex"
+version = "0.4.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7f24254aa9a54b5c858eaee2f5bccdb46aaf0e486a595ed5fd8f86ba55232a70"
+
+[[package]]
 name = "hkdf"
 version = "0.12.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3149,6 +3155,7 @@ dependencies = [
  "siros-flow-core",
  "siros-issuer-core",
  "siros-issuer-service",
+ "siros-set",
  "siros-verifier-core",
  "thiserror",
  "tokio",
@@ -3215,6 +3222,18 @@ dependencies = [
  "tracing-subscriber",
  "url",
  "x509-cert",
+]
+
+[[package]]
+name = "siros-set"
+version = "0.0.3"
+source = "git+https://github.com/sirosfoundation/siros-set?rev=e6a745a#e6a745aa3df539132e75aff6aa374995b5e8f312"
+dependencies = [
+ "hex",
+ "kryptering",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
 ]
 
 [[package]]

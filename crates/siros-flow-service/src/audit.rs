@@ -1,0 +1,235 @@
+//! RFC 8417 Security Event Token audit emission (issue #31).
+//!
+//! The `[audit]` config decides whether emission exists: absent means no
+//! emitter and unchanged behavior. Present means one `siros-set` emitter
+//! owned by a dedicated outbox worker (clones share one hash chain).
+//! The signer is the deployment's existing request-object key, through
+//! the same kryptering adapter the presentation path uses.
+//!
+//! Event data carries identifiers only: flow instance id, from/to state
+//! labels, and an outcome token. Never claim values, token material, or
+//! provider payloads (design §10.1/§10.2).
+
+use std::sync::Arc;
+
+use siros_set::{uris, Destination, Emitter, Record};
+
+/// `[audit]` — one optional config table, validated at startup.
+#[derive(Debug, Clone, Default, serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AuditCfg {
+    /// `stderr` (default) | `stdout` | `file://<path>` | `unix://<path>`.
+    /// `https://` parses upstream but is deliberately unimplemented and
+    /// refuses startup rather than degrading to another destination.
+    pub destination: Option<String>,
+    /// Refuse the audited operation when delivery fails.
+    #[serde(default)]
+    pub fail_closed: bool,
+    /// The SET `iss` claim. Defaults to the flow service's integrator id.
+    pub issuer: Option<String>,
+    /// The JWS `kid`. Defaults to `siros-audit`.
+    pub kid: Option<String>,
+}
+
+/// One owned, prebuilt event. Its occurrence time is fixed at queueing.
+struct AuditEvent {
+    record: Record,
+    acknowledgement: tokio::sync::oneshot::Sender<Result<(), String>>,
+}
+
+/// One process-wide audit outbox. `Clone` shares the worker and chain.
+#[derive(Clone)]
+pub struct Audit {
+    events: std::sync::mpsc::SyncSender<AuditEvent>,
+    diagnostics: std::sync::mpsc::SyncSender<String>,
+    issuer: String,
+    fail_closed: bool,
+}
+
+impl Audit {
+    /// Build from config: `None` when `[audit]` is absent. Invalid or
+    /// unimplemented destinations are boot refusals, never fallbacks.
+    /// Destination validation itself runs on the delivery thread with a
+    /// bounded startup acknowledgement, never on a Tokio worker.
+    pub async fn from_config(
+        cfg: &Option<AuditCfg>,
+        signer: Arc<dyn kryptering::Signer>,
+        default_issuer: &str,
+    ) -> siros_flow_core::Result<Option<Self>> {
+        let Some(cfg) = cfg else {
+            return Ok(None);
+        };
+        let destination = Destination::parse(cfg.destination.as_deref().unwrap_or("stderr"))
+            .map_err(|e| siros_flow_core::Error::configuration(e.to_string()))?;
+        if matches!(destination, Destination::Https { .. }) {
+            return Err(siros_flow_core::Error::configuration(
+                "audit destination: https is not implemented — refusing startup, never falling back",
+            ));
+        }
+        let issuer = cfg.issuer.as_deref().unwrap_or(default_issuer).to_owned();
+        let mut emitter = Emitter::new(
+            signer,
+            &issuer,
+            cfg.kid.as_deref().unwrap_or("siros-audit"),
+            destination.clone(),
+        );
+        emitter.fail_closed = cfg.fail_closed;
+
+        let (events, receiver) = std::sync::mpsc::sync_channel::<AuditEvent>(64);
+        let diagnostics = diagnostics_channel();
+        let worker_diagnostics = diagnostics.clone();
+        let (startup, startup_receipt) = tokio::sync::oneshot::channel();
+        std::thread::Builder::new()
+            .name("siros-audit-delivery".to_owned())
+            .spawn(move || {
+                // Startup validation happens on this dedicated thread, so
+                // a full Unix backlog cannot hang the async app builder.
+                if let Err(error) = destination.writer().and_then(|mut writer| writer.flush()) {
+                    let _ = startup.send(Err(error.to_string()));
+                    return;
+                }
+                let _ = startup.send(Ok(()));
+
+                // One worker owns the emitter and serializes sign → write.
+                // While the sink is broken it enters RECOVERY instead of
+                // admitting more events: unsigned events remain queued,
+                // and the upstream pending signed line retries first when
+                // the destination becomes usable again.
+                while let Ok(event) = receiver.recv() {
+                    let AuditEvent {
+                        record,
+                        acknowledgement,
+                    } = event;
+                    let mut result = emitter.emit_record(record.clone());
+                    if let Err(error) = &result {
+                        let message = error.to_string();
+                        let _ = acknowledgement.send(Err(message.clone()));
+                        // The caller may already be gone: the worker owns
+                        // the diagnostic too, so cancelled requests stay
+                        // observable.
+                        let _ = worker_diagnostics.try_send(format!(
+                            "siros-flow-service: audit delivery failed: {message}"
+                        ));
+                        loop {
+                            match &result {
+                                Err(siros_set::Error::Signing(_)) => {
+                                    // Signing failed BEFORE a pending line
+                                    // existed: retry the UNSIGNED record
+                                    // with backoff, never drop it.
+                                    std::thread::sleep(std::time::Duration::from_millis(100));
+                                    result = emitter.emit_record(record.clone());
+                                }
+                                Err(siros_set::Error::Delivery { .. }) => {
+                                    // A signed line is pending: retry its
+                                    // write and flush before dequeuing.
+                                    loop {
+                                        match emitter.retry_pending() {
+                                            Ok(_) => break,
+                                            Err(_) => {
+                                                std::thread::sleep(
+                                                    std::time::Duration::from_millis(100),
+                                                );
+                                            }
+                                        }
+                                    }
+                                    break;
+                                }
+                                Err(siros_set::Error::InvalidEventUri(_)) => break,
+                                Ok(()) => break,
+                            }
+                        }
+                    } else {
+                        let _ = acknowledgement.send(Ok(()));
+                    }
+                }
+            })
+            .expect("the audit delivery thread starts");
+
+        match tokio::time::timeout(std::time::Duration::from_secs(5), startup_receipt).await {
+            Ok(Ok(Ok(()))) => Ok(Some(Self {
+                events,
+                diagnostics,
+                issuer,
+                fail_closed: cfg.fail_closed,
+            })),
+            Ok(Ok(Err(error))) => Err(siros_flow_core::Error::configuration(format!(
+                "audit destination: {error}"
+            ))),
+            Ok(Err(_)) => Err(siros_flow_core::Error::configuration(
+                "audit delivery worker stopped during startup",
+            )),
+            Err(_) => Err(siros_flow_core::Error::configuration(
+                "audit destination validation timed out after 5s",
+            )),
+        }
+    }
+
+    /// Queue one lifecycle transition, then await its acknowledgement.
+    /// The prebuilt record is owned by the outbox before the await, so
+    /// dropping the request future cannot lose a persisted transition.
+    pub async fn transitioned(
+        &self,
+        flow_instance: &str,
+        from: siros_flow_core::engine::FlowState,
+        to: siros_flow_core::engine::FlowState,
+        outcome: &str,
+    ) -> siros_flow_core::Result<()> {
+        let record = Record::new(&self.issuer, uris::FLOW_TRANSITIONED, {
+            serde_json::json!({
+                "flow": flow_instance,
+                "from": from.label(),
+                "to": to.label(),
+                "outcome": outcome,
+            })
+        })
+        .with_subject(&format!("flow:{flow_instance}"));
+        let (acknowledgement, receipt) = tokio::sync::oneshot::channel();
+        let event = AuditEvent {
+            record,
+            acknowledgement,
+        };
+        let result = match self.events.try_send(event) {
+            Ok(()) => {
+                match tokio::time::timeout(std::time::Duration::from_secs(5), receipt).await {
+                    Ok(Ok(Ok(()))) => Ok(()),
+                    Ok(Ok(Err(error))) => Err(error.to_string()),
+                    Ok(Err(error)) => Err(format!("audit acknowledgement failed: {error}")),
+                    Err(_) => Err("audit delivery timed out after 5s".to_owned()),
+                }
+            }
+            Err(_) => Err("audit outbox is full or stopped".to_owned()),
+        };
+        match result {
+            Ok(()) => Ok(()),
+            Err(error) if self.fail_closed => Err(siros_flow_core::Error::new(
+                siros_flow_core::error::code::TRANSPORT,
+                format!("audit delivery failed: {error}"),
+            )),
+            Err(error) => {
+                let _ = self.diagnostics.try_send(format!(
+                    "siros-flow-service: audit delivery failed: {error}"
+                ));
+                Ok(())
+            }
+        }
+    }
+}
+
+/// A bounded diagnostic channel with one dedicated stderr writer. A
+/// stalled stderr never blocks a Tokio worker; a full channel drops the
+/// diagnostic (never the audit record or the operation's error result).
+fn diagnostics_channel() -> std::sync::mpsc::SyncSender<String> {
+    let (sender, receiver) = std::sync::mpsc::sync_channel::<String>(16);
+    std::thread::Builder::new()
+        .name("siros-audit-diagnostics".to_owned())
+        .spawn(move || {
+            use std::io::Write as _;
+            while let Ok(message) = receiver.recv() {
+                // Fallible: a redirected-stderr error must not unwind the
+                // diagnostic worker or permanently suppress later errors.
+                let _ = writeln!(std::io::stderr(), "{message}");
+            }
+        })
+        .expect("the audit diagnostics thread starts");
+    sender
+}

@@ -26,6 +26,9 @@ pub struct Config {
     /// plugins and fetch providers, by name.
     #[serde(default)]
     pub plugins: PluginsCfg,
+    /// RFC 8417 audit emission. Absent ⇒ no emitter and no behavior change.
+    #[serde(default)]
+    pub audit: Option<crate::audit::AuditCfg>,
     #[serde(default)]
     pub pdp: Option<Url>,
     /// The presentation TTL: how long an armed OID4VP request may wait

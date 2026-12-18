@@ -155,6 +155,10 @@ pub struct FlowInstance {
     pub position: FlowPosition,
     pub created_at_unix: i64,
     pub expires_at_unix: i64,
+    /// Service-owned finalization is in progress. The state stays
+    /// non-terminal until the final audit confirms; this is metadata,
+    /// not a lifecycle state, so no public success is visible early.
+    pub finalizing: bool,
 }
 
 impl FlowInstance {
@@ -182,6 +186,7 @@ impl FlowInstance {
             position: FlowPosition { cursor: 0, steps },
             created_at_unix: now,
             expires_at_unix,
+            finalizing: false,
         })
     }
 

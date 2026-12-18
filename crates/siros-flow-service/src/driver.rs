@@ -7,6 +7,8 @@
 //! declared key; `end` completes early. No flow is special-cased —
 //! the EHIC flow and the parity flow are the same walk.
 
+use std::sync::Arc;
+
 use serde_json::{json, Value};
 use siros_flow_core::bind::BindRegistry;
 use siros_flow_core::context::{FlowContext, PresentationResult, PresentedCredential};
@@ -17,6 +19,40 @@ use siros_flow_core::{Error, Result};
 /// An issuer-core error crossing the service boundary (the vault's).
 fn vault_error(error: siros_issuer_core::Error) -> Error {
     Error::configuration(format!("the vault: {error}"))
+}
+
+/// Emit after the transition's store update: no phantom events for a
+/// transition that failed to persist. Identifiers only, via the shared
+/// process emitter; delivery policy is the audit config's.
+async fn audit_transition(
+    state: &Arc<FlowServiceState>,
+    flow_instance: &str,
+    from: FlowState,
+    to: FlowState,
+    outcome: &str,
+) -> Result<()> {
+    match &state.audit {
+        Some(audit) => audit.transitioned(flow_instance, from, to, outcome).await,
+        None => Ok(()),
+    }
+}
+
+/// Audit failures must not strand an already-persisted transition: mark
+/// the flow terminal before returning the audit error. The version is the
+/// one AFTER the transition's store update.
+async fn audit_transition_or_fail(
+    state: &Arc<FlowServiceState>,
+    flow_instance: &str,
+    from: FlowState,
+    to: FlowState,
+    outcome: &str,
+    version: u64,
+) -> Result<()> {
+    if let Err(error) = audit_transition(state, flow_instance, from, to, outcome).await {
+        let _ = fail(state, flow_instance, version, "audit_delivery_failed").await;
+        return Err(error);
+    }
+    Ok(())
 }
 
 use crate::presentation::{arm_presentation, verify_presentation};
@@ -48,7 +84,7 @@ pub struct AwaitingPresentation {
 
 /// The completed flow's issuance offers (deep links the wallet
 /// redeems at the issuer).
-pub async fn offers_of(state: &FlowServiceState, flow_instance: &str) -> Result<Vec<Value>> {
+pub async fn offers_of(state: &Arc<FlowServiceState>, flow_instance: &str) -> Result<Vec<Value>> {
     let record =
         state.store.get(flow_instance).await?.ok_or_else(|| {
             Error::invalid_input(format!("no such flow instance {flow_instance:?}"))
@@ -66,7 +102,7 @@ pub async fn offers_of(state: &FlowServiceState, flow_instance: &str) -> Result<
 /// Start a flow instance over a loaded definition: the caller's
 /// inputs seal into the context, the walk runs from step zero.
 pub async fn start_flow(
-    state: &FlowServiceState,
+    state: &Arc<FlowServiceState>,
     definition: &FlowDefinition,
     inputs: Value,
     ttl_seconds: i64,
@@ -117,6 +153,15 @@ pub async fn start_flow(
         .store
         .insert(FlowRecord::new(flow_instance.clone(), instance, sealed))
         .await?;
+    audit_transition_or_fail(
+        state,
+        &flow_instance,
+        FlowState::Created,
+        FlowState::Running,
+        "started",
+        0,
+    )
+    .await?;
 
     // Bind steps may run before the first presentation (a `when:`-free
     // bind on inputs); the walk handles them. A definition whose first
@@ -143,7 +188,7 @@ pub enum WalkOutcome {
 /// (fail-closed), adopt, continue. The arm was claimed single-use by
 /// the HTTP layer; the sealed step state rides the claim snapshot.
 pub async fn resume_flow(
-    state: &FlowServiceState,
+    state: &Arc<FlowServiceState>,
     definition: &FlowDefinition,
     claimed: &FlowRecord,
     response: crate::presentation::PresentationResponse,
@@ -185,7 +230,13 @@ pub async fn resume_flow(
     let mut result = PresentationResult::default();
     for (query_id, outcome) in verified {
         if let Err(e) = state.pdp.permit_presentation(&outcome.trust_query).await {
-            fail(state, &flow_instance, claimed.version).await;
+            fail(
+                state,
+                &flow_instance,
+                claimed.version,
+                "presentation_failed",
+            )
+            .await?;
             return Err(Error::new(
                 siros_flow_core::error::code::PDP_DENIED,
                 format!("the presented credential {query_id:?} is not trusted: {e}"),
@@ -202,7 +253,13 @@ pub async fn resume_flow(
     }
     for required in &presentation_step.require {
         if !result.credentials.contains_key(required) {
-            fail(state, &flow_instance, claimed.version).await;
+            fail(
+                state,
+                &flow_instance,
+                claimed.version,
+                "presentation_failed",
+            )
+            .await?;
             return Err(Error::new(
                 siros_flow_core::error::code::INVALID_INPUT,
                 format!("the required credential {required:?} was not presented"),
@@ -229,6 +286,15 @@ pub async fn resume_flow(
             claimed.events.clone(),
         )
         .await?;
+    audit_transition_or_fail(
+        state,
+        &flow_instance,
+        FlowState::Waiting,
+        FlowState::Running,
+        "step_completed",
+        claimed.version + 1,
+    )
+    .await?;
 
     walk(state, definition, &flow_instance).await
 }
@@ -257,7 +323,7 @@ fn jar_client_id(jar: &str) -> Result<String> {
 /// failing bind (on_mismatch: fail, the default) persists the Failed
 /// state before surfacing the refusal.
 async fn walk(
-    state: &FlowServiceState,
+    state: &Arc<FlowServiceState>,
     definition: &FlowDefinition,
     flow_instance: &str,
 ) -> Result<WalkOutcome> {
@@ -299,6 +365,15 @@ async fn walk(
                         record.events.clone(),
                     )
                     .await?;
+                audit_transition_or_fail(
+                    state,
+                    flow_instance,
+                    FlowState::Running,
+                    FlowState::Waiting,
+                    "step_armed",
+                    record.version + 1,
+                )
+                .await?;
                 // The wallet-facing URL shapes: the request object is
                 // served at request-object/{handle} (request-by-
                 // reference), and the deep link carries client_id +
@@ -354,7 +429,7 @@ async fn walk(
                     let message = outcome
                         .mismatch
                         .unwrap_or_else(|| "the bind check failed".to_owned());
-                    fail(state, flow_instance, record.version).await;
+                    fail(state, flow_instance, record.version, "bind_mismatch").await?;
                     return Err(Error::bind_mismatch(message));
                 }
                 record = advance(state, record, definition, flow_instance, &mut context).await?;
@@ -414,10 +489,25 @@ async fn walk(
                 for (name, reference) in &fetch_step.inputs {
                     inputs.insert(name.clone(), context.resolve(reference)?);
                 }
-                // Fail-closed: a failed fetch fails the step (§6.5).
-                let value = plugin.fetch(inputs).await?;
+                // Fail-closed: a failed fetch fails the step (§6.5),
+                // with its outcome recorded on the same audit seam.
+                let value = match plugin.fetch(inputs).await {
+                    Ok(value) => value,
+                    Err(error) => {
+                        fail(state, flow_instance, record.version, "fetch_failed").await?;
+                        return Err(error);
+                    }
+                };
                 context.derived.insert(fetch_step.id.clone(), value);
-                record = advance(state, record, definition, flow_instance, &mut context).await?;
+                record = advance_with_outcome(
+                    state,
+                    record,
+                    definition,
+                    flow_instance,
+                    &mut context,
+                    "fetch_completed",
+                )
+                .await?;
             }
             Step::Notify(notify_step) => {
                 // §6.6: the typed event, recorded to the CLEAR part of
@@ -435,19 +525,7 @@ async fn walk(
                 record = advance(state, record, definition, flow_instance, &mut context).await?;
             }
             Step::End => {
-                let mut instance = record.instance.clone();
-                instance.step(FlowEvent::Ended)?;
-                let sealed = seal(state, flow_instance, &context)?;
-                state
-                    .store
-                    .update(
-                        flow_instance,
-                        record.version,
-                        instance,
-                        None,
-                        sealed,
-                        record.events.clone(),
-                    )
+                finalize_completion_owned(state, record, flow_instance, context, FlowEvent::Ended)
                     .await?;
                 return Ok(WalkOutcome::Completed {
                     flow_instance: flow_instance.to_owned(),
@@ -455,33 +533,133 @@ async fn walk(
             }
         }
     }
+    finalize_completion_owned(
+        state,
+        record,
+        flow_instance,
+        context,
+        FlowEvent::FlowCompleted,
+    )
+    .await?;
+    Ok(WalkOutcome::Completed {
+        flow_instance: flow_instance.to_owned(),
+    })
+}
+
+/// Finalize a completion as service-owned work: the final audit confirms
+/// BEFORE `Completed` becomes visible. If it fails, persist `Failed`; if
+/// the caller is cancelled, this task still finishes the finalization.
+async fn finalize_completion(
+    state: Arc<FlowServiceState>,
+    record: FlowRecord,
+    flow_instance: String,
+    context: FlowContext,
+    event: FlowEvent,
+) -> Result<()> {
     let mut instance = record.instance.clone();
-    instance.step(FlowEvent::FlowCompleted)?;
-    let sealed = seal(state, flow_instance, &context)?;
+    let outcome = match event {
+        FlowEvent::Ended => "ended",
+        FlowEvent::FlowCompleted => "flow_completed",
+        _ => unreachable!("only completion events finalize"),
+    };
+    // A durable finalizing marker precedes emission: no terminal success
+    // is visible, and a failed final update can never be described as a
+    // persisted completion by the log.
+    instance.finalizing = true;
+    let sealed = seal(&state, &flow_instance, &context)?;
     state
         .store
         .update(
-            flow_instance,
+            &flow_instance,
             record.version,
+            instance.clone(),
+            None,
+            sealed.clone(),
+            record.events.clone(),
+        )
+        .await?;
+    if let Err(error) = audit_transition(
+        &state,
+        &flow_instance,
+        FlowState::Running,
+        FlowState::Completed,
+        outcome,
+    )
+    .await
+    {
+        let _ = fail(
+            &state,
+            &flow_instance,
+            record.version + 1,
+            "audit_delivery_failed",
+        )
+        .await;
+        return Err(error);
+    }
+    instance.step(event)?;
+    instance.finalizing = false;
+    let sealed = seal(&state, &flow_instance, &context)?;
+    state
+        .store
+        .update(
+            &flow_instance,
+            record.version + 1,
             instance,
             None,
             sealed,
             record.events.clone(),
         )
         .await?;
-    Ok(WalkOutcome::Completed {
-        flow_instance: flow_instance.to_owned(),
-    })
+    Ok(())
+}
+
+/// Spawn the finalization so caller cancellation cannot abandon it.
+async fn finalize_completion_owned(
+    state: &Arc<FlowServiceState>,
+    record: FlowRecord,
+    flow_instance: &str,
+    context: FlowContext,
+    event: FlowEvent,
+) -> Result<()> {
+    let task = tokio::spawn(finalize_completion(
+        state.clone(),
+        record,
+        flow_instance.to_owned(),
+        context,
+        event,
+    ));
+    task.await
+        .map_err(|error| Error::configuration(format!("the finalization task: {error}")))?
 }
 
 /// Advance the cursor past the current step and persist (CAS: the
 /// walk never moves a record it did not just read).
 async fn advance(
-    state: &FlowServiceState,
+    state: &Arc<FlowServiceState>,
+    record: FlowRecord,
+    definition: &FlowDefinition,
+    flow_instance: &str,
+    context: &mut FlowContext,
+) -> Result<FlowRecord> {
+    advance_with_outcome(
+        state,
+        record,
+        definition,
+        flow_instance,
+        context,
+        "step_completed",
+    )
+    .await
+}
+
+/// Advance with the step's outcome token for the audit record.
+async fn advance_with_outcome(
+    state: &Arc<FlowServiceState>,
     mut record: FlowRecord,
     definition: &FlowDefinition,
     flow_instance: &str,
     context: &mut FlowContext,
+    outcome: &str,
 ) -> Result<FlowRecord> {
     let step = &definition.steps[record.instance.position.cursor];
     if let Some(id) = step_id(step) {
@@ -501,6 +679,15 @@ async fn advance(
             record.events.clone(),
         )
         .await?;
+    audit_transition_or_fail(
+        state,
+        flow_instance,
+        FlowState::Running,
+        FlowState::Running,
+        outcome,
+        updated.version,
+    )
+    .await?;
     Ok(updated)
 }
 
@@ -508,7 +695,11 @@ fn position_step(instance: &mut FlowInstance, id: &str, step_state: StepState) {
     instance.position.steps.insert(id.to_owned(), step_state);
 }
 
-fn seal(state: &FlowServiceState, flow_instance: &str, context: &FlowContext) -> Result<Vec<u8>> {
+fn seal(
+    state: &Arc<FlowServiceState>,
+    flow_instance: &str,
+    context: &FlowContext,
+) -> Result<Vec<u8>> {
     state
         .vault
         .seal(
@@ -543,18 +734,32 @@ fn derive_subject(
 /// CLEAR, definition-authored narration (§6.6) and survive the failure
 /// — the SSE stream and the status read are where a frontend learns
 /// what happened.
-async fn fail(state: &FlowServiceState, flow_instance: &str, version: u64) {
+async fn fail(
+    state: &Arc<FlowServiceState>,
+    flow_instance: &str,
+    version: u64,
+    outcome: &str,
+) -> Result<()> {
     let Ok(Some(record)) = state.store.get(flow_instance).await else {
-        return;
+        return Ok(());
     };
+    let from = record.instance.state;
     let mut instance = record.instance.clone();
-    if instance.state.is_final() {
-        return;
+    if instance.state.is_final() && outcome != "audit_delivery_failed" {
+        return Ok(());
     }
+    if instance.state == FlowState::Completed && outcome == "audit_delivery_failed" {
+        // The required-audit finalization gate: a completion whose final
+        // audit did not deliver is NOT a successful completion. Roll the
+        // unconfirmed terminal record to Failed and purge the context.
+        instance.state = FlowState::Failed;
+    }
+    instance.finalizing = false;
     if instance.step(FlowEvent::StepFailed).is_err() {
         let _ = instance.step(FlowEvent::ErrorOccurred);
     }
-    let _ = state
+    let to = instance.state;
+    match state
         .store
         .update(
             flow_instance,
@@ -564,7 +769,16 @@ async fn fail(state: &FlowServiceState, flow_instance: &str, version: u64) {
             Vec::new(),
             record.events.clone(),
         )
-        .await;
+        .await
+    {
+        // Only a persisted failure is auditable. A best-effort store
+        // failure preserves the original refusal and emits nothing. An
+        // audit-delivery failure itself is persisted silently so it never
+        // replaces the pending record it was recovering.
+        Ok(_) if outcome == "audit_delivery_failed" => Ok(()),
+        Ok(_) => audit_transition(state, flow_instance, from, to, outcome).await,
+        Err(_) => Ok(()),
+    }
 }
 
 /// The registry the driver resolves `primitive:` names against (the

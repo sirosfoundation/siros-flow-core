@@ -18,6 +18,7 @@ pub use state::FlowServiceState;
 pub use store::{ArmedStep, FlowRecord, FlowStore, MemoryFlowStore};
 
 pub mod app;
+pub mod audit;
 pub mod config;
 pub mod driver;
 pub mod healthcheck;
