@@ -93,6 +93,7 @@ async fn spawn_flow(definitions_dir: &str) -> String {
         bind_registry: BindRegistry::standard(),
         token_registry: siros_flow_service::plugins::TokenRegistry::new(),
         fetch_registry: siros_flow_service::plugins::FetchRegistry::new(),
+        audit: None,
         // No embedded issuer in this harness (an external backend): the
         // start-time catalog validation is the embedded path's (issue #11);
         // the runtime refusal is the backstop here.

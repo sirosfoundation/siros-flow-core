@@ -57,3 +57,12 @@ integrator_id = "https://flow.siros.org/"
 # The integrator signing key (JWK file; the issuer's registry carries
 # the public key).
 integrator_key_path = "config/integrator.jwk"
+
+# Optional RFC 8417 Security Event Token audit emission. Absent ⇒ no
+# emitter and no behavior change. Present ⇒ one process-wide signed,
+# hash-chained SET log over the request-object signing key.
+# [audit]
+# destination = "stderr" # stderr | stdout | file://<path> | unix://<path>
+# fail_closed = false   # true ⇒ a delivery error refuses the operation
+# issuer = "https://flow.siros.org/"
+# kid = "siros-audit"

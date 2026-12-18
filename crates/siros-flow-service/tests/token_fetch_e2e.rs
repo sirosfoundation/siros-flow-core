@@ -199,6 +199,7 @@ async fn spawn_flow(
         bind_registry,
         token_registry,
         fetch_registry,
+        audit: None,
         // No embedded issuer in this harness (an external backend): the
         // start-time catalog validation is the embedded path's (issue
         // #11); the runtime refusal is the backstop here.
