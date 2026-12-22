@@ -292,6 +292,7 @@ struct RecordingStore {
     inner: siros_flow_service::store::MemoryFlowStore,
     last_id: std::sync::Arc<tokio::sync::Mutex<Option<String>>>,
     saw_armed: std::sync::atomic::AtomicBool,
+    updates: std::sync::atomic::AtomicUsize,
     fail_completed_only: bool,
 }
 
@@ -302,6 +303,10 @@ impl RecordingStore {
 
     fn saw_armed(&self) -> bool {
         self.saw_armed.load(std::sync::atomic::Ordering::SeqCst)
+    }
+
+    fn updates(&self) -> usize {
+        self.updates.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -331,6 +336,8 @@ impl siros_flow_service::store::FlowStore for RecordingStore {
         sealed_context: Vec<u8>,
         events: Vec<siros_flow_service::store::RecordedEvent>,
     ) -> siros_flow_core::Result<siros_flow_service::store::FlowRecord> {
+        self.updates
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         if self.fail_completed_only
             && instance.state == siros_flow_core::engine::FlowState::Completed
             && !instance.finalizing
@@ -682,6 +689,45 @@ async fn an_absent_audit_section_builds_no_emitter() {
     let config = fixture.config(None);
     let app = app::build(&config).await.unwrap();
     assert!(app.state.audit.is_none());
+}
+
+#[tokio::test]
+async fn audit_free_completion_uses_one_store_update() {
+    use siros_flow_service::store::FlowStore as _;
+
+    let fixture = Fixture::new(200);
+    let config = fixture.config(None);
+    let app = app::build(&config).await.unwrap();
+    let definition = app.state.definitions["audit-complete"].clone();
+    drop(app.router);
+    let state = std::sync::Arc::try_unwrap(app.state)
+        .unwrap_or_else(|_| panic!("the state is uniquely owned"));
+    let store = std::sync::Arc::new(RecordingStore::default());
+    let state = std::sync::Arc::new(siros_flow_service::state::FlowServiceState {
+        store: store.clone(),
+        ..state
+    });
+    assert!(state.audit.is_none());
+
+    let error = driver::start_flow(&state, &definition, serde_json::json!({}), 600)
+        .await
+        .expect_err("the v1 start response requires a presentation step");
+    assert!(error.message.contains("no presentation step"), "{error}");
+
+    // Without an audit gate, §8.6 completion remains the original single
+    // CAS: no durable finalizing marker and no confirmation update.
+    assert_eq!(store.updates(), 1);
+    let instance_id = store.last_id().await;
+    let record = store
+        .get(&instance_id)
+        .await
+        .unwrap()
+        .expect("the completed record remains inspectable");
+    assert_eq!(
+        record.instance.state,
+        siros_flow_core::engine::FlowState::Completed
+    );
+    assert!(!record.instance.finalizing);
 }
 
 #[tokio::test]

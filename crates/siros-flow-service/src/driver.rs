@@ -562,6 +562,25 @@ async fn finalize_completion(
         FlowEvent::FlowCompleted => "flow_completed",
         _ => unreachable!("only completion events finalize"),
     };
+    if state.audit.is_none() {
+        // No audit means no finalization gate: preserve the original
+        // single-update completion, with no marker or second CAS.
+        instance.step(event)?;
+        instance.finalizing = false;
+        let sealed = seal(&state, &flow_instance, &context)?;
+        state
+            .store
+            .update(
+                &flow_instance,
+                record.version,
+                instance,
+                None,
+                sealed,
+                record.events.clone(),
+            )
+            .await?;
+        return Ok(());
+    }
     // Persist the completed transition with the finalizing marker BEFORE
     // emission. Public readers see `running` until the audit confirms, so
     // the signed event is always backed by a stored transition.
