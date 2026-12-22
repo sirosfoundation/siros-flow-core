@@ -626,6 +626,108 @@ async fn a_failed_delivery_retries_before_the_next_event() {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_partial_file_write_is_truncated_before_retry() {
+    // RLIMIT_FSIZE is process-wide, so the fault runs in a child test
+    // process. SIGXFSZ is ignored there to turn the second write into EFBIG.
+    let output = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "partial_file_write_helper",
+            "--exact",
+            "--ignored",
+            "--nocapture",
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "partial-write helper failed\nstdout:\n{}\nstderr:\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+#[ignore = "driven in a child process by a_partial_file_write_is_truncated_before_retry"]
+async fn partial_file_write_helper() {
+    let fixture = Fixture::new(200);
+    let destination = format!("file://{}", fixture.audit_path().display());
+    let mut signer = FlakySigner::new(&fixture.verifier_key);
+    signer.fail_on = Some(usize::MAX);
+    let audit = siros_flow_service::audit::Audit::from_config(
+        &Some(siros_flow_service::audit::AuditCfg {
+            destination: Some(destination),
+            fail_closed: true,
+            issuer: Some("https://flow.example.org".to_owned()),
+            kid: Some("audit-test".to_owned()),
+        }),
+        std::sync::Arc::new(signer),
+        "https://flow.example.org",
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    audit
+        .transitioned(
+            "complete-before-partial",
+            siros_flow_core::engine::FlowState::Created,
+            siros_flow_core::engine::FlowState::Running,
+            "started",
+        )
+        .await
+        .unwrap();
+    let before = std::fs::read_to_string(fixture.audit_path()).unwrap();
+
+    // Permit only a prefix of the next JSON line. The worker acknowledges
+    // that failure, then recovery restores the boundary before retrying.
+    unsafe {
+        libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+    }
+    let mut original = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
+    assert_eq!(
+        unsafe { libc::getrlimit(libc::RLIMIT_FSIZE, &mut original) },
+        0
+    );
+    let limited = libc::rlimit {
+        rlim_cur: before.len() as libc::rlim_t + 32,
+        rlim_max: original.rlim_max,
+    };
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limited) }, 0);
+    audit
+        .transitioned(
+            "partial-then-retried",
+            siros_flow_core::engine::FlowState::Created,
+            siros_flow_core::engine::FlowState::Running,
+            "started",
+        )
+        .await
+        .expect_err("the partial write fails");
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &original) }, 0);
+
+    wait_until(std::time::Duration::from_secs(2), || {
+        std::fs::read_to_string(fixture.audit_path())
+            .map(|content| content.lines().count() == 2 && content.ends_with('\n'))
+            .unwrap_or(false)
+    })
+    .await;
+    let content = std::fs::read_to_string(fixture.audit_path()).unwrap();
+    assert!(
+        content.starts_with(&before),
+        "recovery preserves the confirmed prefix exactly"
+    );
+    let records = fixture.records();
+    assert_eq!(records.len(), 2, "both complete JSON records ingest");
+    assert_eq!(
+        records[1].2["events"][siros_set::uris::FLOW_TRANSITIONED]["flow"],
+        "partial-then-retried"
+    );
+}
+
 #[tokio::test]
 async fn delivery_policy_is_honored() {
     let fixture = Fixture::new(200);

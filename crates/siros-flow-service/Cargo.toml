@@ -45,3 +45,4 @@ futures-util = "0.3"
 rcgen = { workspace = true }
 rustls-pki-types = { workspace = true }
 tower = { version = "0.5", features = ["util"] }
+libc = "0.2"

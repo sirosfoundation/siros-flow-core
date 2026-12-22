@@ -38,6 +38,39 @@ struct AuditEvent {
     acknowledgement: tokio::sync::oneshot::Sender<Result<(), String>>,
 }
 
+/// The last complete file boundary before an emission. `siros-set`
+/// retries by appending the whole line, so a partial or unconfirmed write
+/// must be rolled back before `retry_pending()` can safely run.
+struct FileBoundary {
+    path: String,
+    confirmed_len: u64,
+}
+
+impl FileBoundary {
+    fn capture(destination: &Destination) -> Option<std::io::Result<Self>> {
+        let Destination::File { path, .. } = destination else {
+            return None;
+        };
+        Some(
+            std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(path)
+                .and_then(|file| file.metadata())
+                .map(|metadata| Self {
+                    path: path.clone(),
+                    confirmed_len: metadata.len(),
+                }),
+        )
+    }
+
+    fn restore(&self) -> std::io::Result<()> {
+        let file = std::fs::OpenOptions::new().write(true).open(&self.path)?;
+        file.set_len(self.confirmed_len)?;
+        file.sync_all()
+    }
+}
+
 /// One process-wide audit outbox. `Clone` shares the worker and chain.
 #[derive(Clone)]
 pub struct Audit {
@@ -101,6 +134,8 @@ impl Audit {
                         record,
                         acknowledgement,
                     } = event;
+                    let mut boundary =
+                        FileBoundary::capture(&destination).and_then(|boundary| boundary.ok());
                     let mut result = emitter.emit_record(record.clone());
                     if let Err(error) = &result {
                         let message = error.to_string();
@@ -121,9 +156,25 @@ impl Audit {
                                     result = emitter.emit_record(record.clone());
                                 }
                                 Err(siros_set::Error::Delivery { .. }) => {
-                                    // A signed line is pending: retry its
-                                    // write and flush before dequeuing.
+                                    // A signed line is pending: restore the
+                                    // last complete file boundary, then retry
+                                    // its write and flush before dequeuing.
+                                    // Without the rollback, retry_pending's
+                                    // append would join JSON to a partial line.
                                     loop {
+                                        if boundary.is_none() {
+                                            boundary = FileBoundary::capture(&destination)
+                                                .and_then(|boundary| boundary.ok());
+                                        }
+                                        if boundary
+                                            .as_ref()
+                                            .is_some_and(|boundary| boundary.restore().is_err())
+                                        {
+                                            std::thread::sleep(std::time::Duration::from_millis(
+                                                100,
+                                            ));
+                                            continue;
+                                        }
                                         match emitter.retry_pending() {
                                             Ok(_) => break,
                                             Err(_) => {
