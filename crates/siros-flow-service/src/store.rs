@@ -239,10 +239,14 @@ impl FlowStore for MemoryFlowStore {
         let mut handles = self.by_handle.write().map_err(|_| poisoned())?;
         for (id, record) in records.iter_mut() {
             if !record.instance.is_final() && record.instance.expires_at_unix < now_unix {
+                // A finalizing completion is publicly non-terminal:
+                // expire from that visible state and clear the marker so
+                // retention cannot wedge on Completed + finalizing.
                 record.instance.state = siros_flow_core::engine::transition(
-                    record.instance.state,
+                    record.instance.visible_state(),
                     siros_flow_core::engine::FlowEvent::Expired,
                 )?;
+                record.instance.finalizing = false;
                 record.sealed_context = Vec::new();
                 if let Some(armed) = record.armed.take() {
                     handles.remove(&armed.handle);
