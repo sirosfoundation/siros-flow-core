@@ -162,6 +162,22 @@ pub struct FlowInstance {
 }
 
 impl FlowInstance {
+    /// The state shown to status/SSE readers. A finalizing completion is
+    /// not public success yet: it remains `running` until the final audit
+    /// confirms and clears the marker.
+    pub fn visible_state(&self) -> FlowState {
+        if self.finalizing {
+            FlowState::Running
+        } else {
+            self.state
+        }
+    }
+
+    /// Finality for stream closure and retention, not just the raw state.
+    pub fn is_final(&self) -> bool {
+        !self.finalizing && self.state.is_final()
+    }
+
     /// Start an instance over a loaded definition: Created → Running,
     /// every step Pending, the cursor at zero.
     pub fn start(definition: &FlowDefinition, now: i64, ttl_seconds: i64) -> Result<Self> {

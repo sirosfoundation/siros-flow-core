@@ -333,6 +333,7 @@ impl siros_flow_service::store::FlowStore for RecordingStore {
     ) -> siros_flow_core::Result<siros_flow_service::store::FlowRecord> {
         if self.fail_completed_only
             && instance.state == siros_flow_core::engine::FlowState::Completed
+            && !instance.finalizing
         {
             return Err(siros_flow_core::Error::configuration(
                 "injected completed update failure",
@@ -984,11 +985,17 @@ async fn a_failed_final_update_never_reports_completed() {
         .unwrap()
         .expect("the flow record remains inspectable");
     assert_eq!(
-        record.instance.state,
+        record.instance.visible_state(),
         siros_flow_core::engine::FlowState::Running,
         "the completed update never became visible"
     );
     assert!(record.instance.finalizing);
+    let records = fixture.records();
+    assert_eq!(records.len(), 2, "started and the persisted completion");
+    assert_eq!(
+        records[1].2["events"][siros_set::uris::FLOW_TRANSITIONED]["to"],
+        "completed"
+    );
 }
 
 #[tokio::test]

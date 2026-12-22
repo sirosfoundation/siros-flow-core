@@ -238,7 +238,7 @@ impl FlowStore for MemoryFlowStore {
         let mut records = self.records.write().map_err(|_| poisoned())?;
         let mut handles = self.by_handle.write().map_err(|_| poisoned())?;
         for (id, record) in records.iter_mut() {
-            if !record.instance.state.is_final() && record.instance.expires_at_unix < now_unix {
+            if !record.instance.is_final() && record.instance.expires_at_unix < now_unix {
                 record.instance.state = siros_flow_core::engine::transition(
                     record.instance.state,
                     siros_flow_core::engine::FlowEvent::Expired,
@@ -256,7 +256,7 @@ impl FlowStore for MemoryFlowStore {
                 // a sweep cannot interleave" holds.
                 record.version += 1;
                 let _ = id;
-            } else if record.instance.state.is_final()
+            } else if record.instance.is_final()
                 && record.instance.expires_at_unix + retention_after_final_secs < now_unix
             {
                 // A retention purge on a final record: no legal writer

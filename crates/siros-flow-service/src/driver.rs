@@ -562,9 +562,10 @@ async fn finalize_completion(
         FlowEvent::FlowCompleted => "flow_completed",
         _ => unreachable!("only completion events finalize"),
     };
-    // A durable finalizing marker precedes emission: no terminal success
-    // is visible, and a failed final update can never be described as a
-    // persisted completion by the log.
+    // Persist the completed transition with the finalizing marker BEFORE
+    // emission. Public readers see `running` until the audit confirms, so
+    // the signed event is always backed by a stored transition.
+    instance.step(event)?;
     instance.finalizing = true;
     let sealed = seal(&state, &flow_instance, &context)?;
     state
@@ -596,7 +597,6 @@ async fn finalize_completion(
         .await;
         return Err(error);
     }
-    instance.step(event)?;
     instance.finalizing = false;
     let sealed = seal(&state, &flow_instance, &context)?;
     state
