@@ -22,7 +22,8 @@ pub struct AuditCfg {
     /// `https://` parses upstream but is deliberately unimplemented and
     /// refuses startup rather than degrading to another destination.
     pub destination: Option<String>,
-    /// Refuse the audited operation when delivery fails.
+    /// Refuse ordinary audited operations when delivery fails. Final
+    /// completion always requires delivery confirmation (design §10.2).
     #[serde(default)]
     pub fail_closed: bool,
     /// The SET `iss` claim. Defaults to the flow service's integrator id.
@@ -167,6 +168,7 @@ impl Audit {
     /// Queue one lifecycle transition, then await its acknowledgement.
     /// The prebuilt record is owned by the outbox before the await, so
     /// dropping the request future cannot lose a persisted transition.
+    /// Ordinary transitions apply the configured delivery policy.
     pub async fn transitioned(
         &self,
         flow_instance: &str,
@@ -174,6 +176,44 @@ impl Audit {
         to: siros_flow_core::engine::FlowState,
         outcome: &str,
     ) -> siros_flow_core::Result<()> {
+        match self
+            .deliver_transition(flow_instance, from, to, outcome)
+            .await
+        {
+            Ok(()) => Ok(()),
+            Err(error) if self.fail_closed => Err(audit_delivery_error(error)),
+            Err(error) => {
+                let _ = self.diagnostics.try_send(format!(
+                    "siros-flow-service: audit delivery failed: {error}"
+                ));
+                Ok(())
+            }
+        }
+    }
+
+    /// Final completion requires the raw delivery result even when the
+    /// ordinary transition policy is fail-open (design §10.2).
+    pub(crate) async fn transitioned_confirmed(
+        &self,
+        flow_instance: &str,
+        from: siros_flow_core::engine::FlowState,
+        to: siros_flow_core::engine::FlowState,
+        outcome: &str,
+    ) -> siros_flow_core::Result<()> {
+        self.deliver_transition(flow_instance, from, to, outcome)
+            .await
+            .map_err(audit_delivery_error)
+    }
+
+    /// Deliver without applying `fail_closed`: completion uses this raw
+    /// acknowledgement as its confirmation gate.
+    async fn deliver_transition(
+        &self,
+        flow_instance: &str,
+        from: siros_flow_core::engine::FlowState,
+        to: siros_flow_core::engine::FlowState,
+        outcome: &str,
+    ) -> Result<(), String> {
         let record = Record::new(&self.issuer, uris::FLOW_TRANSITIONED, {
             serde_json::json!({
                 "flow": flow_instance,
@@ -188,7 +228,7 @@ impl Audit {
             record,
             acknowledgement,
         };
-        let result = match self.events.try_send(event) {
+        match self.events.try_send(event) {
             Ok(()) => {
                 match tokio::time::timeout(std::time::Duration::from_secs(5), receipt).await {
                     Ok(Ok(Ok(()))) => Ok(()),
@@ -198,21 +238,15 @@ impl Audit {
                 }
             }
             Err(_) => Err("audit outbox is full or stopped".to_owned()),
-        };
-        match result {
-            Ok(()) => Ok(()),
-            Err(error) if self.fail_closed => Err(siros_flow_core::Error::new(
-                siros_flow_core::error::code::TRANSPORT,
-                format!("audit delivery failed: {error}"),
-            )),
-            Err(error) => {
-                let _ = self.diagnostics.try_send(format!(
-                    "siros-flow-service: audit delivery failed: {error}"
-                ));
-                Ok(())
-            }
         }
     }
+}
+
+fn audit_delivery_error(error: String) -> siros_flow_core::Error {
+    siros_flow_core::Error::new(
+        siros_flow_core::error::code::TRANSPORT,
+        format!("audit delivery failed: {error}"),
+    )
 }
 
 /// A bounded diagnostic channel with one dedicated stderr writer. A

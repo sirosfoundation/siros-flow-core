@@ -828,8 +828,7 @@ async fn caller_cancellation_does_not_drop_a_queued_event() {
     );
 }
 
-#[tokio::test]
-async fn a_failed_final_audit_cannot_leave_a_completed_flow() {
+async fn assert_failed_final_audit_cannot_complete(fail_closed: bool) {
     use siros_flow_service::store::FlowStore as _;
 
     let fixture = Fixture::new(200);
@@ -840,7 +839,7 @@ async fn a_failed_final_audit_cannot_leave_a_completed_flow() {
     let audit = siros_flow_service::audit::Audit::from_config(
         &Some(siros_flow_service::audit::AuditCfg {
             destination: Some(destination),
-            fail_closed: true,
+            fail_closed,
             issuer: Some("https://flow.example.org".to_owned()),
             kid: Some("audit-test".to_owned()),
         }),
@@ -878,6 +877,15 @@ async fn a_failed_final_audit_cannot_leave_a_completed_flow() {
         "the required final audit gates completion"
     );
     assert!(record.sealed_context.is_empty());
+}
+
+#[tokio::test]
+async fn a_failed_final_audit_cannot_leave_a_completed_flow() {
+    // §10.2's completion guarantee does not inherit the ordinary
+    // transition policy: both fail-closed and fail-open require delivery.
+    for fail_closed in [true, false] {
+        assert_failed_final_audit_cannot_complete(fail_closed).await;
+    }
 }
 
 #[tokio::test]

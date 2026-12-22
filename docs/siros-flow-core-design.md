@@ -971,8 +971,9 @@ Carried up from issuer-core, unchanged in spirit:
    fetch outcomes with the flow id, from/to states, and outcome token —
    never claim values, provider payloads, or token material. Delivery
    errors propagate; `fail_closed` selects whether the audited operation
-   refuses. Completion is contingent on the final audit: a durable
-   `finalizing` marker keeps the record non-terminal until that delivery
+   refuses. Completion is contingent on the final audit regardless of
+   `fail_closed`: a durable `finalizing` marker keeps the record
+   non-terminal until that delivery
    confirms; on failure the record is `failed` and the sealed context is
    purged. Invalid destinations refuse startup, and
    `https://` is refused as unimplemented rather than silently falling back.

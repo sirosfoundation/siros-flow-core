@@ -37,6 +37,25 @@ async fn audit_transition(
     }
 }
 
+/// Completion is always confirmation-gated, independently of the
+/// ordinary transition delivery policy (design §10.2).
+async fn audit_completion_confirmed(
+    state: &Arc<FlowServiceState>,
+    flow_instance: &str,
+    from: FlowState,
+    to: FlowState,
+    outcome: &str,
+) -> Result<()> {
+    match &state.audit {
+        Some(audit) => {
+            audit
+                .transitioned_confirmed(flow_instance, from, to, outcome)
+                .await
+        }
+        None => Ok(()),
+    }
+}
+
 /// Audit failures must not strand an already-persisted transition: mark
 /// the flow terminal before returning the audit error. The version is the
 /// one AFTER the transition's store update.
@@ -598,7 +617,7 @@ async fn finalize_completion(
             record.events.clone(),
         )
         .await?;
-    if let Err(error) = audit_transition(
+    if let Err(error) = audit_completion_confirmed(
         &state,
         &flow_instance,
         FlowState::Running,
