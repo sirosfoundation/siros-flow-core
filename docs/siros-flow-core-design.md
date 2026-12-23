@@ -975,10 +975,13 @@ Carried up from issuer-core, unchanged in spirit:
    `fail_closed`: a durable `finalizing` marker keeps the record non-terminal
    until that delivery confirms; on failure the record is `failed` and the
    sealed context is
-   purged. File recovery restores the last complete-record boundary before
-   retrying, so a partial write cannot become an invalid appended record.
-   Invalid destinations refuse startup, and `https://` is refused as
-   unimplemented rather than silently falling back.
+   purged. Startup refuses an incomplete existing file tail. File recovery
+   restores the last complete-record boundary before retrying and binds that
+   boundary to the file identity: a fresh empty replacement is safe, while a
+   non-empty replacement is preserved and recovery refuses it. A partial
+   write therefore cannot become an invalid appended record. Invalid
+   destinations refuse startup, and `https://` is refused as unimplemented
+   rather than silently falling back.
 
 ---
 

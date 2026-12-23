@@ -628,7 +628,7 @@ async fn a_failed_delivery_retries_before_the_next_event() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-async fn a_partial_file_write_is_truncated_before_retry() {
+async fn file_recovery_restores_boundaries_and_preserves_replacements() {
     // RLIMIT_FSIZE is process-wide, so the fault runs in a child test
     // process. SIGXFSZ is ignored there to turn the second write into EFBIG.
     let output = std::process::Command::new(std::env::current_exe().unwrap())
@@ -650,7 +650,7 @@ async fn a_partial_file_write_is_truncated_before_retry() {
 
 #[cfg(target_os = "linux")]
 #[tokio::test]
-#[ignore = "driven in a child process by a_partial_file_write_is_truncated_before_retry"]
+#[ignore = "driven in a child process by file_recovery_restores_boundaries_and_preserves_replacements"]
 async fn partial_file_write_helper() {
     let fixture = Fixture::new(200);
     let destination = format!("file://{}", fixture.audit_path().display());
@@ -726,6 +726,82 @@ async fn partial_file_write_helper() {
         records[1].2["events"][siros_set::uris::FLOW_TRANSITIONED]["flow"],
         "partial-then-retried"
     );
+
+    // Rotate during a second partial-write recovery. A fresh empty file
+    // adopts a new identity and receives the pending record without NULs.
+    let before_empty_replacement = content;
+    let limited = libc::rlimit {
+        rlim_cur: before_empty_replacement.len() as libc::rlim_t + 32,
+        rlim_max: original.rlim_max,
+    };
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limited) }, 0);
+    audit
+        .transitioned(
+            "empty-replacement-after-partial",
+            siros_flow_core::engine::FlowState::Created,
+            siros_flow_core::engine::FlowState::Running,
+            "started",
+        )
+        .await
+        .expect_err("the second partial write fails");
+    std::fs::rename(
+        fixture.audit_path(),
+        fixture.dir.join("rotated-partial.log"),
+    )
+    .unwrap();
+    let replacement = fixture.dir.join("empty-replacement.log");
+    std::fs::write(&replacement, []).unwrap();
+    std::fs::rename(replacement, fixture.audit_path()).unwrap();
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &original) }, 0);
+    wait_until(std::time::Duration::from_secs(10), || {
+        std::fs::read_to_string(fixture.audit_path())
+            .map(|content| content.ends_with('\n'))
+            .unwrap_or(false)
+    })
+    .await;
+    let records = fixture.records();
+    assert_eq!(
+        records.len(),
+        1,
+        "the fresh replacement has one JSON record"
+    );
+    assert_eq!(
+        records[0].2["events"][siros_set::uris::FLOW_TRANSITIONED]["flow"],
+        "empty-replacement-after-partial"
+    );
+
+    // A non-empty replacement cannot share the old boundary. Recovery must
+    // refuse it, not pad an empty file or truncate somebody else's records.
+    let before_nonempty_replacement = std::fs::read_to_string(fixture.audit_path()).unwrap();
+    let limited = libc::rlimit {
+        rlim_cur: before_nonempty_replacement.len() as libc::rlim_t + 32,
+        rlim_max: original.rlim_max,
+    };
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limited) }, 0);
+    audit
+        .transitioned(
+            "nonempty-replacement-must-not-change",
+            siros_flow_core::engine::FlowState::Created,
+            siros_flow_core::engine::FlowState::Running,
+            "started",
+        )
+        .await
+        .expect_err("the third partial write fails");
+    std::fs::rename(
+        fixture.audit_path(),
+        fixture.dir.join("rotated-before-nonempty.log"),
+    )
+    .unwrap();
+    let replacement = fixture.dir.join("nonempty-replacement.log");
+    std::fs::write(&replacement, &before_nonempty_replacement).unwrap();
+    std::fs::rename(replacement, fixture.audit_path()).unwrap();
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &original) }, 0);
+    std::thread::sleep(std::time::Duration::from_millis(250));
+    assert_eq!(
+        std::fs::read_to_string(fixture.audit_path()).unwrap(),
+        before_nonempty_replacement,
+        "recovery leaves a non-empty replacement byte-for-byte intact"
+    );
 }
 
 #[tokio::test]
@@ -783,6 +859,19 @@ async fn a_destination_that_cannot_flush_refuses_startup() {
         Err(error) => error,
     };
     assert!(error.message.contains("audit destination"), "{error}");
+}
+
+#[tokio::test]
+async fn an_incomplete_audit_file_tail_refuses_startup() {
+    let fixture = Fixture::new(200);
+    std::fs::write(fixture.audit_path(), "{\"time\":\"truncated").unwrap();
+    let destination = format!("file://{}", fixture.audit_path().display());
+    let config = fixture.config(Some((&destination, false)));
+    let error = match app::build(&config).await {
+        Ok(_) => panic!("a crash-truncated audit tail must refuse startup"),
+        Err(error) => error,
+    };
+    assert!(error.message.contains("incomplete final record"), "{error}");
 }
 
 #[tokio::test]

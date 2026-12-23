@@ -44,6 +44,8 @@ struct AuditEvent {
 struct FileBoundary {
     path: String,
     confirmed_len: u64,
+    device: u64,
+    inode: u64,
 }
 
 impl FileBoundary {
@@ -57,18 +59,70 @@ impl FileBoundary {
                 .create(true)
                 .open(path)
                 .and_then(|file| file.metadata())
-                .map(|metadata| Self {
-                    path: path.clone(),
-                    confirmed_len: metadata.len(),
+                .map(|metadata| {
+                    use std::os::unix::fs::MetadataExt as _;
+                    Self {
+                        path: path.clone(),
+                        confirmed_len: metadata.len(),
+                        device: metadata.dev(),
+                        inode: metadata.ino(),
+                    }
                 }),
         )
     }
 
-    fn restore(&self) -> std::io::Result<()> {
+    fn restore(&mut self) -> std::io::Result<()> {
+        use std::os::unix::fs::MetadataExt as _;
+
         let file = std::fs::OpenOptions::new().write(true).open(&self.path)?;
+        let metadata = file.metadata()?;
+        if metadata.dev() != self.device || metadata.ino() != self.inode {
+            // Rotation to a fresh file is safe: the pending line can be
+            // delivered there without padding or touching the rotated file.
+            // A non-empty replacement has no proven relationship to our
+            // boundary, so leave it intact and keep recovery fail-closed.
+            if metadata.len() != 0 {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    "audit file was replaced by a non-empty file during recovery",
+                ));
+            }
+            self.device = metadata.dev();
+            self.inode = metadata.ino();
+            self.confirmed_len = 0;
+            return file.sync_all();
+        }
         file.set_len(self.confirmed_len)?;
         file.sync_all()
     }
+}
+
+/// Reject a crash-truncated tail instead of blessing its length as the
+/// first recovery boundary. Operators can recover or rotate it explicitly.
+fn validate_file_tail(destination: &Destination) -> std::io::Result<()> {
+    use std::io::{Read as _, Seek as _};
+
+    let Destination::File { path, .. } = destination else {
+        return Ok(());
+    };
+    let mut file = match std::fs::OpenOptions::new().read(true).open(path) {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if file.metadata()?.len() == 0 {
+        return Ok(());
+    }
+    file.seek(std::io::SeekFrom::End(-1))?;
+    let mut last = [0];
+    file.read_exact(&mut last)?;
+    if last[0] != b'\n' {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "audit file has an incomplete final record; recover or rotate it before startup",
+        ));
+    }
+    Ok(())
 }
 
 /// One process-wide audit outbox. `Clone` shares the worker and chain.
@@ -118,7 +172,11 @@ impl Audit {
             .spawn(move || {
                 // Startup validation happens on this dedicated thread, so
                 // a full Unix backlog cannot hang the async app builder.
-                if let Err(error) = destination.writer().and_then(|mut writer| writer.flush()) {
+                if let Err(error) = destination
+                    .writer()
+                    .and_then(|mut writer| writer.flush())
+                    .and_then(|()| validate_file_tail(&destination))
+                {
                     let _ = startup.send(Err(error.to_string()));
                     return;
                 }
@@ -167,7 +225,7 @@ impl Audit {
                                                 .and_then(|boundary| boundary.ok());
                                         }
                                         if boundary
-                                            .as_ref()
+                                            .as_mut()
                                             .is_some_and(|boundary| boundary.restore().is_err())
                                         {
                                             std::thread::sleep(std::time::Duration::from_millis(
