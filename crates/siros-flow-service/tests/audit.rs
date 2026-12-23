@@ -857,8 +857,8 @@ async fn partial_file_write_helper() {
         copytruncate_flow
     );
 
-    // A coordinated rotator can replace the destination once the failed
-    // attempt releases the lock. Its fresh file then receives a partial retry.
+    // A coordinated rotator can remove the destination once the failed
+    // attempt releases the lock. Recovery recreates it before a partial retry.
     let limited = libc::rlimit {
         rlim_cur: 32,
         rlim_max: original.rlim_max,
@@ -879,9 +879,6 @@ async fn partial_file_write_helper() {
         fixture.dir.join("rotated-partial.log"),
     )
     .unwrap();
-    let replacement = fixture.dir.join("empty-replacement.log");
-    std::fs::write(&replacement, []).unwrap();
-    std::fs::rename(replacement, fixture.audit_path()).unwrap();
     drop(rotation);
     wait_until(std::time::Duration::from_secs(10), || {
         std::fs::metadata(fixture.audit_path())

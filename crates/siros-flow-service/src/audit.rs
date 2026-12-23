@@ -82,6 +82,8 @@ impl FileBoundary {
         let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
+            .create(true)
+            .truncate(false)
             .open(&self.path)?;
         let complete_len = complete_prefix_len(&file, file.metadata()?.len())?;
         // The sidecar lock excludes coordinated rotation across this scan,

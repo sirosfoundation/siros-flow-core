@@ -981,8 +981,9 @@ Carried up from issuer-core, unchanged in spirit:
    recovery hold `<destination>.lock` exclusively, releasing it between
    failed attempts so a rotator can repair the destination; external rotators
    MUST hold the same sidecar lock around rename or copytruncate. Under that
-   coordination, recovery removes only the current incomplete tail, with no
-   rename over an independently rotated destination and no scan/truncate
+   coordination, recovery recreates a missing destination and removes only
+   the current incomplete tail, with no rename over an independently rotated
+   destination and no scan/truncate
    extension race. A complete unconfirmed line may
    repeat the identical JWS, which consumers deduplicate by `jti`. A partial
    write therefore cannot become an invalid appended record. Invalid
