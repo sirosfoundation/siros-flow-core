@@ -57,17 +57,48 @@ impl FileBoundary {
             .map(|_| Some(Self { path: path.clone() }))
     }
 
-    fn restore(&mut self) -> std::io::Result<()> {
-        let file = std::fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .open(&self.path)?;
-        let complete_len = complete_prefix_len(&file, file.metadata()?.len())?;
-        // Never extend and never apply an old length to a replacement. A
-        // complete but unconfirmed line remains and its identical JWS may be
-        // repeated; siros-set consumers deduplicate that ambiguity by jti.
-        file.set_len(complete_len)?;
-        file.sync_all()
+    fn restore(&self) -> std::io::Result<()> {
+        use std::io::Read as _;
+
+        static NEXT_RECOVERY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+
+        let source = std::fs::OpenOptions::new().read(true).open(&self.path)?;
+        let metadata = source.metadata()?;
+        let complete_len = complete_prefix_len(&source, metadata.len())?;
+        let path = std::path::Path::new(&self.path);
+        let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
+        let name = path.file_name().unwrap_or_default().to_string_lossy();
+        let temporary = parent.join(format!(
+            ".{name}.recovery-{}-{}",
+            std::process::id(),
+            NEXT_RECOVERY.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+
+        // Never mutate the live file in place: copytruncate between a scan
+        // and ftruncate could otherwise make ftruncate extend it with NULs.
+        // A same-directory atomic rename installs only complete records.
+        let result = (|| {
+            let mut temporary_file = std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(&temporary)?;
+            temporary_file.set_permissions(metadata.permissions())?;
+            let copied = std::io::copy(&mut source.take(complete_len), &mut temporary_file)?;
+            if copied != complete_len {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::UnexpectedEof,
+                    "audit file changed while recovery copied its complete records",
+                ));
+            }
+            temporary_file.sync_all()?;
+            std::fs::rename(&temporary, &self.path)?;
+            // Persist the rename itself before allowing the pending retry.
+            std::fs::File::open(parent)?.sync_all()
+        })();
+        if result.is_err() {
+            let _ = std::fs::remove_file(&temporary);
+        }
+        result
     }
 }
 
@@ -187,7 +218,7 @@ impl Audit {
                         acknowledgement,
                     } = event;
                     let mut acknowledgement = Some(acknowledgement);
-                    let mut boundary = match FileBoundary::capture(&destination) {
+                    let boundary = match FileBoundary::capture(&destination) {
                         Ok(boundary) => boundary,
                         Err(error) => {
                             // No signing or writing before the boundary is
@@ -239,7 +270,7 @@ impl Audit {
                                     // append would join JSON to a partial line.
                                     loop {
                                         if boundary
-                                            .as_mut()
+                                            .as_ref()
                                             .is_some_and(|boundary| boundary.restore().is_err())
                                         {
                                             std::thread::sleep(std::time::Duration::from_millis(
