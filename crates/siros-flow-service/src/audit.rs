@@ -38,14 +38,11 @@ struct AuditEvent {
     acknowledgement: tokio::sync::oneshot::Sender<Result<(), String>>,
 }
 
-/// The last complete file boundary before an emission. `siros-set`
-/// retries by appending the whole line, so a partial or unconfirmed write
-/// must be rolled back before `retry_pending()` can safely run.
+/// A file whose incomplete tail must be removed before `retry_pending()`
+/// appends the whole pending line. No saved length or identity is trusted:
+/// rotation and copytruncate can change either while the signer is blocked.
 struct FileBoundary {
     path: String,
-    confirmed_len: u64,
-    device: u64,
-    inode: u64,
 }
 
 impl FileBoundary {
@@ -57,51 +54,20 @@ impl FileBoundary {
             .append(true)
             .create(true)
             .open(path)
-            .and_then(|file| file.metadata())
-            .map(|metadata| {
-                use std::os::unix::fs::MetadataExt as _;
-                Some(Self {
-                    path: path.clone(),
-                    confirmed_len: metadata.len(),
-                    device: metadata.dev(),
-                    inode: metadata.ino(),
-                })
-            })
+            .map(|_| Some(Self { path: path.clone() }))
     }
 
     fn restore(&mut self) -> std::io::Result<()> {
-        use std::os::unix::fs::MetadataExt as _;
-
         let file = std::fs::OpenOptions::new()
             .read(true)
             .write(true)
             .open(&self.path)?;
-        let metadata = file.metadata()?;
-        if metadata.dev() != self.device || metadata.ino() != self.inode {
-            // Rotation may have happened while signing, so this replacement
-            // can already contain OUR partial write. Never apply the old
-            // length to it: retain every complete record and remove only the
-            // incomplete tail before retrying on this new identity.
-            let complete_len = complete_prefix_len(&file, metadata.len())?;
-            file.set_len(complete_len)?;
-            file.sync_all()?;
-            self.device = metadata.dev();
-            self.inode = metadata.ino();
-            self.confirmed_len = complete_len;
-            return Ok(());
-        }
-        let rollback_len = if metadata.len() < self.confirmed_len {
-            // copytruncate keeps the inode but shortens the file. Never
-            // extend it back to the old length with NUL bytes: retain its
-            // complete records and remove only an incomplete tail.
-            complete_prefix_len(&file, metadata.len())?
-        } else {
-            self.confirmed_len
-        };
-        file.set_len(rollback_len)?;
-        file.sync_all()?;
-        self.confirmed_len = rollback_len;
-        Ok(())
+        let complete_len = complete_prefix_len(&file, file.metadata()?.len())?;
+        // Never extend and never apply an old length to a replacement. A
+        // complete but unconfirmed line remains and its identical JWS may be
+        // repeated; siros-set consumers deduplicate that ambiguity by jti.
+        file.set_len(complete_len)?;
+        file.sync_all()
     }
 }
 

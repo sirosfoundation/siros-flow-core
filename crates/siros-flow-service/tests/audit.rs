@@ -168,7 +168,7 @@ struct GatedSigner {
     started: std::sync::Arc<std::sync::atomic::AtomicBool>,
     release: std::sync::Arc<std::sync::atomic::AtomicBool>,
     calls: std::sync::atomic::AtomicUsize,
-    block_on: usize,
+    block_on: std::sync::Arc<std::sync::atomic::AtomicUsize>,
     fail_on_release: bool,
 }
 
@@ -192,7 +192,7 @@ impl GatedSigner {
             started: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             release: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
             calls: std::sync::atomic::AtomicUsize::new(0),
-            block_on: 1,
+            block_on: std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(1)),
             fail_on_release: false,
         }
     }
@@ -205,7 +205,7 @@ impl kryptering::Signer for GatedSigner {
 
     fn sign(&self, data: &[u8]) -> kryptering::error::Result<Vec<u8>> {
         let call = self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) + 1;
-        if call == self.block_on {
+        if call == self.block_on.load(std::sync::atomic::Ordering::SeqCst) {
             self.started
                 .store(true, std::sync::atomic::Ordering::SeqCst);
             while !self.release.load(std::sync::atomic::Ordering::SeqCst) {
@@ -655,7 +655,8 @@ async fn partial_file_write_helper() {
     let fixture = Fixture::new(200);
     let destination = format!("file://{}", fixture.audit_path().display());
     let mut signer = GatedSigner::new(&fixture.verifier_key);
-    signer.block_on = 4;
+    signer.block_on = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(3));
+    let rotation_block = signer.block_on.clone();
     let rotation_signing_started = signer.started.clone();
     let release_rotation_signing = signer.release.clone();
     let audit = siros_flow_service::audit::Audit::from_config(
@@ -729,23 +730,31 @@ async fn partial_file_write_helper() {
         "partial-then-retried"
     );
 
-    // copytruncate retains the inode but shrinks below the captured length.
-    // Rollback must keep the complete first record, never extend with NULs.
+    // copytruncate WHILE signing, then write a partial record LONGER than
+    // the old confirmed file. Length alone would truncate inside this record.
     let before_copytruncate = std::fs::read_to_string(fixture.audit_path()).unwrap();
+    let copytruncate_flow = format!("copytruncate-during-signing-{}", "x".repeat(2048));
     let limited = libc::rlimit {
         rlim_cur: before_copytruncate.len() as libc::rlim_t + 32,
         rlim_max: original.rlim_max,
     };
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limited) }, 0);
-    audit
-        .transitioned(
-            "copytruncate-after-partial",
-            siros_flow_core::engine::FlowState::Created,
-            siros_flow_core::engine::FlowState::Running,
-            "started",
-        )
-        .await
-        .expect_err("the copytruncate setup write is partial");
+    let copytruncating_audit = audit.clone();
+    let task_flow = copytruncate_flow.clone();
+    let copytruncated = tokio::spawn(async move {
+        copytruncating_audit
+            .transitioned(
+                &task_flow,
+                siros_flow_core::engine::FlowState::Created,
+                siros_flow_core::engine::FlowState::Running,
+                "started",
+            )
+            .await
+    });
+    wait_until(std::time::Duration::from_secs(10), || {
+        rotation_signing_started.load(std::sync::atomic::Ordering::SeqCst)
+    })
+    .await;
     std::fs::write(
         fixture.dir.join("copytruncate-archive.log"),
         &before_copytruncate,
@@ -755,24 +764,31 @@ async fn partial_file_write_helper() {
         .write(true)
         .open(fixture.audit_path())
         .unwrap()
-        .set_len(before.len() as u64)
+        .set_len(0)
         .unwrap();
+    release_rotation_signing.store(true, std::sync::atomic::Ordering::SeqCst);
+    copytruncated
+        .await
+        .unwrap()
+        .expect_err("the post-copytruncate partial write exceeds the old length");
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &original) }, 0);
     wait_until(std::time::Duration::from_secs(10), || {
         std::fs::read_to_string(fixture.audit_path())
-            .map(|content| content.lines().count() == 2 && content.ends_with('\n'))
+            .map(|content| content.ends_with('\n'))
             .unwrap_or(false)
     })
     .await;
     let content = std::fs::read_to_string(fixture.audit_path()).unwrap();
-    assert!(content.starts_with(&before));
     assert!(!content.as_bytes().contains(&0));
     let records = fixture.records();
-    assert_eq!(records.len(), 2);
+    assert_eq!(records.len(), 1);
     assert_eq!(
-        records[1].2["events"][siros_set::uris::FLOW_TRANSITIONED]["flow"],
-        "copytruncate-after-partial"
+        records[0].2["events"][siros_set::uris::FLOW_TRANSITIONED]["flow"],
+        copytruncate_flow
     );
+    rotation_signing_started.store(false, std::sync::atomic::Ordering::SeqCst);
+    release_rotation_signing.store(false, std::sync::atomic::Ordering::SeqCst);
+    rotation_block.store(4, std::sync::atomic::Ordering::SeqCst);
 
     // Rotate WHILE the fourth record is signing: the boundary belongs to the
     // old inode, but the partial delivery lands in the fresh empty file.
@@ -1200,7 +1216,7 @@ async fn finalization_continues_after_the_driver_is_cancelled() {
 
     let fixture = Fixture::new(200);
     let mut signer = GatedSigner::new(&fixture.verifier_key);
-    signer.block_on = 2;
+    signer.block_on = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(2));
     signer.fail_on_release = true;
     let started = signer.started.clone();
     let release = signer.release.clone();

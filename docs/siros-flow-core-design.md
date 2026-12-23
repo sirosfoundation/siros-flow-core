@@ -976,10 +976,11 @@ Carried up from issuer-core, unchanged in spirit:
    until that delivery confirms; on failure the record is `failed` and the
    sealed context is purged. Startup refuses an incomplete existing file
    tail. File events wait for successful boundary capture before signing or
-   writing. Recovery restores complete-record boundaries without extending a
-   shrunken file; a replacement never inherits the old length, and only its
-   incomplete tail is removed while every complete record is preserved. A
-   partial write therefore cannot become an invalid appended record. Invalid
+   writing. Every retry recomputes the current file's complete newline
+   prefix, trusting no saved length or identity across rotation or
+   copytruncate; only an incomplete tail is removed. A complete unconfirmed
+   line may repeat the identical JWS, which consumers deduplicate by `jti`.
+   A partial write therefore cannot become an invalid appended record. Invalid
    destinations refuse startup, and `https://` is refused as unimplemented
    rather than silently falling back.
 
