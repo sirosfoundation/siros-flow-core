@@ -74,27 +74,47 @@ impl FileBoundary {
     fn restore(&mut self) -> std::io::Result<()> {
         use std::os::unix::fs::MetadataExt as _;
 
-        let file = std::fs::OpenOptions::new().write(true).open(&self.path)?;
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&self.path)?;
         let metadata = file.metadata()?;
         if metadata.dev() != self.device || metadata.ino() != self.inode {
-            // Rotation to a fresh file is safe: the pending line can be
-            // delivered there without padding or touching the rotated file.
-            // A non-empty replacement has no proven relationship to our
-            // boundary, so leave it intact and keep recovery fail-closed.
-            if metadata.len() != 0 {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::InvalidData,
-                    "audit file was replaced by a non-empty file during recovery",
-                ));
-            }
+            // Rotation may have happened while signing, so this replacement
+            // can already contain OUR partial write. Never apply the old
+            // length to it: retain every complete record and remove only the
+            // incomplete tail before retrying on this new identity.
+            let complete_len = complete_prefix_len(&file, metadata.len())?;
+            file.set_len(complete_len)?;
+            file.sync_all()?;
             self.device = metadata.dev();
             self.inode = metadata.ino();
-            self.confirmed_len = 0;
-            return file.sync_all();
+            self.confirmed_len = complete_len;
+            return Ok(());
         }
         file.set_len(self.confirmed_len)?;
         file.sync_all()
     }
+}
+
+/// Length through the final newline, reading backwards rather than loading
+/// an arbitrarily large audit log. Any suffix after it is a partial record.
+fn complete_prefix_len(file: &std::fs::File, mut end: u64) -> std::io::Result<u64> {
+    use std::os::unix::fs::FileExt as _;
+
+    let mut buffer = [0; 8192];
+    while end != 0 {
+        let start = end.saturating_sub(buffer.len() as u64);
+        let read = file.read_at(&mut buffer[..(end - start) as usize], start)?;
+        if read == 0 {
+            break;
+        }
+        if let Some(newline) = buffer[..read].iter().rposition(|byte| *byte == b'\n') {
+            return Ok(start + newline as u64 + 1);
+        }
+        end = start;
+    }
+    Ok(0)
 }
 
 /// Reject a crash-truncated tail instead of blessing its length as the

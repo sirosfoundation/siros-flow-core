@@ -654,8 +654,10 @@ async fn file_recovery_restores_boundaries_and_preserves_replacements() {
 async fn partial_file_write_helper() {
     let fixture = Fixture::new(200);
     let destination = format!("file://{}", fixture.audit_path().display());
-    let mut signer = FlakySigner::new(&fixture.verifier_key);
-    signer.fail_on = Some(usize::MAX);
+    let mut signer = GatedSigner::new(&fixture.verifier_key);
+    signer.block_on = 3;
+    let rotation_signing_started = signer.started.clone();
+    let release_rotation_signing = signer.release.clone();
     let audit = siros_flow_service::audit::Audit::from_config(
         &Some(siros_flow_service::audit::AuditCfg {
             destination: Some(destination),
@@ -727,23 +729,28 @@ async fn partial_file_write_helper() {
         "partial-then-retried"
     );
 
-    // Rotate during a second partial-write recovery. A fresh empty file
-    // adopts a new identity and receives the pending record without NULs.
-    let before_empty_replacement = content;
+    // Rotate WHILE the third record is signing: the boundary belongs to the
+    // old inode, but the partial delivery lands in the fresh empty file.
     let limited = libc::rlimit {
-        rlim_cur: before_empty_replacement.len() as libc::rlim_t + 32,
+        rlim_cur: 32,
         rlim_max: original.rlim_max,
     };
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limited) }, 0);
-    audit
-        .transitioned(
-            "empty-replacement-after-partial",
-            siros_flow_core::engine::FlowState::Created,
-            siros_flow_core::engine::FlowState::Running,
-            "started",
-        )
-        .await
-        .expect_err("the second partial write fails");
+    let rotating_audit = audit.clone();
+    let rotated = tokio::spawn(async move {
+        rotating_audit
+            .transitioned(
+                "empty-replacement-after-partial",
+                siros_flow_core::engine::FlowState::Created,
+                siros_flow_core::engine::FlowState::Running,
+                "started",
+            )
+            .await
+    });
+    wait_until(std::time::Duration::from_secs(10), || {
+        rotation_signing_started.load(std::sync::atomic::Ordering::SeqCst)
+    })
+    .await;
     std::fs::rename(
         fixture.audit_path(),
         fixture.dir.join("rotated-partial.log"),
@@ -752,6 +759,11 @@ async fn partial_file_write_helper() {
     let replacement = fixture.dir.join("empty-replacement.log");
     std::fs::write(&replacement, []).unwrap();
     std::fs::rename(replacement, fixture.audit_path()).unwrap();
+    release_rotation_signing.store(true, std::sync::atomic::Ordering::SeqCst);
+    rotated
+        .await
+        .unwrap()
+        .expect_err("the partial write lands in the replacement and fails");
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &original) }, 0);
     wait_until(std::time::Duration::from_secs(10), || {
         std::fs::read_to_string(fixture.audit_path())
@@ -770,8 +782,8 @@ async fn partial_file_write_helper() {
         "empty-replacement-after-partial"
     );
 
-    // A non-empty replacement cannot share the old boundary. Recovery must
-    // refuse it, not pad an empty file or truncate somebody else's records.
+    // A non-empty replacement cannot share the old boundary. Recovery keeps
+    // its complete prefix and appends the pending line as a new valid record.
     let before_nonempty_replacement = std::fs::read_to_string(fixture.audit_path()).unwrap();
     let limited = libc::rlimit {
         rlim_cur: before_nonempty_replacement.len() as libc::rlim_t + 32,
@@ -780,7 +792,7 @@ async fn partial_file_write_helper() {
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limited) }, 0);
     audit
         .transitioned(
-            "nonempty-replacement-must-not-change",
+            "nonempty-replacement-preserves-complete-prefix",
             siros_flow_core::engine::FlowState::Created,
             siros_flow_core::engine::FlowState::Running,
             "started",
@@ -796,11 +808,22 @@ async fn partial_file_write_helper() {
     std::fs::write(&replacement, &before_nonempty_replacement).unwrap();
     std::fs::rename(replacement, fixture.audit_path()).unwrap();
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &original) }, 0);
-    std::thread::sleep(std::time::Duration::from_millis(250));
+    wait_until(std::time::Duration::from_secs(10), || {
+        std::fs::read_to_string(fixture.audit_path())
+            .map(|content| content.lines().count() == 2 && content.ends_with('\n'))
+            .unwrap_or(false)
+    })
+    .await;
+    let content = std::fs::read_to_string(fixture.audit_path()).unwrap();
+    assert!(
+        content.starts_with(&before_nonempty_replacement),
+        "recovery preserves every complete record in the replacement"
+    );
+    let records = fixture.records();
+    assert_eq!(records.len(), 2, "the replacement and retry both ingest");
     assert_eq!(
-        std::fs::read_to_string(fixture.audit_path()).unwrap(),
-        before_nonempty_replacement,
-        "recovery leaves a non-empty replacement byte-for-byte intact"
+        records[1].2["events"][siros_set::uris::FLOW_TRANSITIONED]["flow"],
+        "nonempty-replacement-preserves-complete-prefix"
     );
 }
 

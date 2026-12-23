@@ -977,9 +977,10 @@ Carried up from issuer-core, unchanged in spirit:
    sealed context is
    purged. Startup refuses an incomplete existing file tail. File recovery
    restores the last complete-record boundary before retrying and binds that
-   boundary to the file identity: a fresh empty replacement is safe, while a
-   non-empty replacement is preserved and recovery refuses it. A partial
-   write therefore cannot become an invalid appended record. Invalid
+   boundary to the file identity: a replacement never inherits the old
+   length, and only its incomplete tail is removed while every complete
+   record is preserved. A partial write therefore cannot become an invalid
+   appended record. Invalid
    destinations refuse startup, and `https://` is refused as unimplemented
    rather than silently falling back.
 
