@@ -39,10 +39,12 @@ struct AuditEvent {
 }
 
 /// A file whose incomplete tail must be removed before `retry_pending()`
-/// appends the whole pending line. No saved length or identity is trusted:
-/// rotation and copytruncate can change either while the signer is blocked.
+/// appends the whole pending line. The stable sidecar lock coordinates the
+/// ENTIRE sign/write/recovery operation with external rotation. Rotators
+/// must lock `<destination>.lock` exclusively around rename/copytruncate.
 struct FileBoundary {
     path: String,
+    _rotation_lock: std::fs::File,
 }
 
 impl FileBoundary {
@@ -50,55 +52,35 @@ impl FileBoundary {
         let Destination::File { path, .. } = destination else {
             return Ok(None);
         };
+        let rotation_lock = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .open(format!("{path}.lock"))?;
+        rotation_lock.lock()?;
         std::fs::OpenOptions::new()
             .append(true)
             .create(true)
             .open(path)
-            .map(|_| Some(Self { path: path.clone() }))
+            .map(|_| {
+                Some(Self {
+                    path: path.clone(),
+                    _rotation_lock: rotation_lock,
+                })
+            })
     }
 
     fn restore(&self) -> std::io::Result<()> {
-        use std::io::Read as _;
-
-        static NEXT_RECOVERY: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
-
-        let source = std::fs::OpenOptions::new().read(true).open(&self.path)?;
-        let metadata = source.metadata()?;
-        let complete_len = complete_prefix_len(&source, metadata.len())?;
-        let path = std::path::Path::new(&self.path);
-        let parent = path.parent().unwrap_or_else(|| std::path::Path::new("."));
-        let name = path.file_name().unwrap_or_default().to_string_lossy();
-        let temporary = parent.join(format!(
-            ".{name}.recovery-{}-{}",
-            std::process::id(),
-            NEXT_RECOVERY.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
-        ));
-
-        // Never mutate the live file in place: copytruncate between a scan
-        // and ftruncate could otherwise make ftruncate extend it with NULs.
-        // A same-directory atomic rename installs only complete records.
-        let result = (|| {
-            let mut temporary_file = std::fs::OpenOptions::new()
-                .write(true)
-                .create_new(true)
-                .open(&temporary)?;
-            temporary_file.set_permissions(metadata.permissions())?;
-            let copied = std::io::copy(&mut source.take(complete_len), &mut temporary_file)?;
-            if copied != complete_len {
-                return Err(std::io::Error::new(
-                    std::io::ErrorKind::UnexpectedEof,
-                    "audit file changed while recovery copied its complete records",
-                ));
-            }
-            temporary_file.sync_all()?;
-            std::fs::rename(&temporary, &self.path)?;
-            // Persist the rename itself before allowing the pending retry.
-            std::fs::File::open(parent)?.sync_all()
-        })();
-        if result.is_err() {
-            let _ = std::fs::remove_file(&temporary);
-        }
-        result
+        let file = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open(&self.path)?;
+        let complete_len = complete_prefix_len(&file, file.metadata()?.len())?;
+        // The sidecar lock excludes coordinated rotation across this scan,
+        // truncation, and the following retry. complete_len never exceeds
+        // the current length, so this cannot extend with NUL bytes.
+        file.set_len(complete_len)?;
+        file.sync_all()
     }
 }
 

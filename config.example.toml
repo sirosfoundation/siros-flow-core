@@ -63,6 +63,7 @@ integrator_key_path = "config/integrator.jwk"
 # hash-chained SET log over the request-object signing key.
 # [audit]
 # destination = "stderr" # stderr | stdout | file://<path> | unix://<path>
+#                         # file rotators must flock <path>.lock exclusively
 # fail_closed = false   # true ⇒ a delivery error refuses ordinary operations;
 #                       # final completion always requires audit confirmation
 # issuer = "https://flow.siros.org/"

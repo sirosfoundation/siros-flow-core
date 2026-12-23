@@ -626,6 +626,82 @@ async fn a_failed_delivery_retries_before_the_next_event() {
     }
 }
 
+#[tokio::test]
+async fn a_relative_file_path_recovers_the_pending_record() {
+    let fixture = Fixture::new(200);
+    let serial = NEXT_FIXTURE.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    let relative = std::path::PathBuf::from(format!(
+        "flow-audit-relative-{}-{serial}.log",
+        std::process::id()
+    ));
+    let destination = format!("file://{}", relative.display());
+    let mut signer = GatedSigner::new(&fixture.verifier_key);
+    signer.block_on = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(2));
+    let signing_started = signer.started.clone();
+    let release_signing = signer.release.clone();
+    let audit = siros_flow_service::audit::Audit::from_config(
+        &Some(siros_flow_service::audit::AuditCfg {
+            destination: Some(destination),
+            fail_closed: true,
+            issuer: Some("https://flow.example.org".to_owned()),
+            kid: Some("audit-test".to_owned()),
+        }),
+        std::sync::Arc::new(signer),
+        "https://flow.example.org",
+    )
+    .await
+    .unwrap()
+    .unwrap();
+    audit
+        .transitioned(
+            "relative-before-outage",
+            siros_flow_core::engine::FlowState::Created,
+            siros_flow_core::engine::FlowState::Running,
+            "started",
+        )
+        .await
+        .unwrap();
+    let before = std::fs::read_to_string(&relative).unwrap();
+
+    let second = audit.clone();
+    let pending = tokio::spawn(async move {
+        second
+            .transitioned(
+                "relative-after-outage",
+                siros_flow_core::engine::FlowState::Created,
+                siros_flow_core::engine::FlowState::Running,
+                "started",
+            )
+            .await
+    });
+    wait_until(std::time::Duration::from_secs(2), || {
+        signing_started.load(std::sync::atomic::Ordering::SeqCst)
+    })
+    .await;
+    std::fs::remove_file(&relative).unwrap();
+    std::fs::create_dir(&relative).unwrap();
+    release_signing.store(true, std::sync::atomic::Ordering::SeqCst);
+    pending
+        .await
+        .unwrap()
+        .expect_err("the destination open fails");
+    std::fs::remove_dir(&relative).unwrap();
+    std::fs::write(&relative, before).unwrap();
+
+    wait_until(std::time::Duration::from_secs(2), || {
+        std::fs::read_to_string(&relative)
+            .map(|content| content.lines().count() == 2 && content.ends_with('\n'))
+            .unwrap_or(false)
+    })
+    .await;
+    let content = std::fs::read_to_string(&relative).unwrap();
+    for line in content.lines() {
+        serde_json::from_str::<serde_json::Value>(line).unwrap();
+    }
+    std::fs::remove_file(&relative).unwrap();
+    std::fs::remove_file(format!("{}.lock", relative.display())).unwrap();
+}
+
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn file_recovery_restores_boundaries_and_preserves_replacements() {
