@@ -275,6 +275,17 @@ impl kryptering::Signer for FlakySigner {
     }
 }
 
+fn rotation_lock(path: &std::path::Path) -> std::fs::File {
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .open(format!("{}.lock", path.display()))
+        .unwrap();
+    lock.lock().unwrap();
+    lock
+}
+
 async fn wait_until(deadline: std::time::Duration, mut ready: impl FnMut() -> bool) {
     let started = std::time::Instant::now();
     while !ready() {
@@ -635,10 +646,8 @@ async fn a_relative_file_path_recovers_the_pending_record() {
         std::process::id()
     ));
     let destination = format!("file://{}", relative.display());
-    let mut signer = GatedSigner::new(&fixture.verifier_key);
-    signer.block_on = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(2));
-    let signing_started = signer.started.clone();
-    let release_signing = signer.release.clone();
+    let mut signer = FlakySigner::new(&fixture.verifier_key);
+    signer.fail_on = Some(usize::MAX);
     let audit = siros_flow_service::audit::Audit::from_config(
         &Some(siros_flow_service::audit::AuditCfg {
             destination: Some(destination),
@@ -663,30 +672,21 @@ async fn a_relative_file_path_recovers_the_pending_record() {
         .unwrap();
     let before = std::fs::read_to_string(&relative).unwrap();
 
-    let second = audit.clone();
-    let pending = tokio::spawn(async move {
-        second
-            .transitioned(
-                "relative-after-outage",
-                siros_flow_core::engine::FlowState::Created,
-                siros_flow_core::engine::FlowState::Running,
-                "started",
-            )
-            .await
-    });
-    wait_until(std::time::Duration::from_secs(2), || {
-        signing_started.load(std::sync::atomic::Ordering::SeqCst)
-    })
-    .await;
     std::fs::remove_file(&relative).unwrap();
     std::fs::create_dir(&relative).unwrap();
-    release_signing.store(true, std::sync::atomic::Ordering::SeqCst);
-    pending
+    audit
+        .transitioned(
+            "relative-after-outage",
+            siros_flow_core::engine::FlowState::Created,
+            siros_flow_core::engine::FlowState::Running,
+            "started",
+        )
         .await
-        .unwrap()
         .expect_err("the destination open fails");
+    let rotation = rotation_lock(&relative);
     std::fs::remove_dir(&relative).unwrap();
     std::fs::write(&relative, before).unwrap();
+    drop(rotation);
 
     wait_until(std::time::Duration::from_secs(2), || {
         std::fs::read_to_string(&relative)
@@ -730,11 +730,8 @@ async fn file_recovery_restores_boundaries_and_preserves_replacements() {
 async fn partial_file_write_helper() {
     let fixture = Fixture::new(200);
     let destination = format!("file://{}", fixture.audit_path().display());
-    let mut signer = GatedSigner::new(&fixture.verifier_key);
-    signer.block_on = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(3));
-    let rotation_block = signer.block_on.clone();
-    let rotation_signing_started = signer.started.clone();
-    let release_rotation_signing = signer.release.clone();
+    let mut signer = FlakySigner::new(&fixture.verifier_key);
+    signer.fail_on = Some(usize::MAX);
     let audit = siros_flow_service::audit::Audit::from_config(
         &Some(siros_flow_service::audit::AuditCfg {
             destination: Some(destination),
@@ -806,31 +803,26 @@ async fn partial_file_write_helper() {
         "partial-then-retried"
     );
 
-    // copytruncate WHILE signing, then write a partial record LONGER than
-    // the old confirmed file. Length alone would truncate inside this record.
+    // A coordinated copytruncate runs between failed attempts. The next
+    // partial record is LONGER than the old confirmed file, so recovery must
+    // reacquire the lock and rescan rather than trust an earlier length.
     let before_copytruncate = std::fs::read_to_string(fixture.audit_path()).unwrap();
-    let copytruncate_flow = format!("copytruncate-during-signing-{}", "x".repeat(2048));
+    let copytruncate_flow = format!("copytruncate-between-retries-{}", "x".repeat(2048));
     let limited = libc::rlimit {
         rlim_cur: before_copytruncate.len() as libc::rlim_t + 32,
         rlim_max: original.rlim_max,
     };
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limited) }, 0);
-    let copytruncating_audit = audit.clone();
-    let task_flow = copytruncate_flow.clone();
-    let copytruncated = tokio::spawn(async move {
-        copytruncating_audit
-            .transitioned(
-                &task_flow,
-                siros_flow_core::engine::FlowState::Created,
-                siros_flow_core::engine::FlowState::Running,
-                "started",
-            )
-            .await
-    });
-    wait_until(std::time::Duration::from_secs(10), || {
-        rotation_signing_started.load(std::sync::atomic::Ordering::SeqCst)
-    })
-    .await;
+    audit
+        .transitioned(
+            &copytruncate_flow,
+            siros_flow_core::engine::FlowState::Created,
+            siros_flow_core::engine::FlowState::Running,
+            "started",
+        )
+        .await
+        .expect_err("the initial partial write fails");
+    let rotation = rotation_lock(&fixture.audit_path());
     std::fs::write(
         fixture.dir.join("copytruncate-archive.log"),
         &before_copytruncate,
@@ -842,11 +834,13 @@ async fn partial_file_write_helper() {
         .unwrap()
         .set_len(0)
         .unwrap();
-    release_rotation_signing.store(true, std::sync::atomic::Ordering::SeqCst);
-    copytruncated
-        .await
-        .unwrap()
-        .expect_err("the post-copytruncate partial write exceeds the old length");
+    drop(rotation);
+    wait_until(std::time::Duration::from_secs(10), || {
+        std::fs::metadata(fixture.audit_path())
+            .map(|metadata| metadata.len() == before_copytruncate.len() as u64 + 32)
+            .unwrap_or(false)
+    })
+    .await;
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &original) }, 0);
     wait_until(std::time::Duration::from_secs(10), || {
         std::fs::read_to_string(fixture.audit_path())
@@ -862,32 +856,24 @@ async fn partial_file_write_helper() {
         records[0].2["events"][siros_set::uris::FLOW_TRANSITIONED]["flow"],
         copytruncate_flow
     );
-    rotation_signing_started.store(false, std::sync::atomic::Ordering::SeqCst);
-    release_rotation_signing.store(false, std::sync::atomic::Ordering::SeqCst);
-    rotation_block.store(4, std::sync::atomic::Ordering::SeqCst);
 
-    // Rotate WHILE the fourth record is signing: the boundary belongs to the
-    // old inode, but the partial delivery lands in the fresh empty file.
+    // A coordinated rotator can replace the destination once the failed
+    // attempt releases the lock. Its fresh file then receives a partial retry.
     let limited = libc::rlimit {
         rlim_cur: 32,
         rlim_max: original.rlim_max,
     };
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limited) }, 0);
-    let rotating_audit = audit.clone();
-    let rotated = tokio::spawn(async move {
-        rotating_audit
-            .transitioned(
-                "empty-replacement-after-partial",
-                siros_flow_core::engine::FlowState::Created,
-                siros_flow_core::engine::FlowState::Running,
-                "started",
-            )
-            .await
-    });
-    wait_until(std::time::Duration::from_secs(10), || {
-        rotation_signing_started.load(std::sync::atomic::Ordering::SeqCst)
-    })
-    .await;
+    audit
+        .transitioned(
+            "empty-replacement-after-partial",
+            siros_flow_core::engine::FlowState::Created,
+            siros_flow_core::engine::FlowState::Running,
+            "started",
+        )
+        .await
+        .expect_err("the full-size destination refuses the write");
+    let rotation = rotation_lock(&fixture.audit_path());
     std::fs::rename(
         fixture.audit_path(),
         fixture.dir.join("rotated-partial.log"),
@@ -896,11 +882,13 @@ async fn partial_file_write_helper() {
     let replacement = fixture.dir.join("empty-replacement.log");
     std::fs::write(&replacement, []).unwrap();
     std::fs::rename(replacement, fixture.audit_path()).unwrap();
-    release_rotation_signing.store(true, std::sync::atomic::Ordering::SeqCst);
-    rotated
-        .await
-        .unwrap()
-        .expect_err("the partial write lands in the replacement and fails");
+    drop(rotation);
+    wait_until(std::time::Duration::from_secs(10), || {
+        std::fs::metadata(fixture.audit_path())
+            .map(|metadata| metadata.len() == 32)
+            .unwrap_or(false)
+    })
+    .await;
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &original) }, 0);
     wait_until(std::time::Duration::from_secs(10), || {
         std::fs::read_to_string(fixture.audit_path())
@@ -936,6 +924,7 @@ async fn partial_file_write_helper() {
         )
         .await
         .expect_err("the third partial write fails");
+    let rotation = rotation_lock(&fixture.audit_path());
     std::fs::rename(
         fixture.audit_path(),
         fixture.dir.join("rotated-before-nonempty.log"),
@@ -944,6 +933,7 @@ async fn partial_file_write_helper() {
     let replacement = fixture.dir.join("nonempty-replacement.log");
     std::fs::write(&replacement, &before_nonempty_replacement).unwrap();
     std::fs::rename(replacement, fixture.audit_path()).unwrap();
+    drop(rotation);
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &original) }, 0);
     wait_until(std::time::Duration::from_secs(10), || {
         std::fs::read_to_string(fixture.audit_path())
@@ -965,12 +955,14 @@ async fn partial_file_write_helper() {
 
     // A failed capture retains the unsigned event. Once capture can create
     // the file, a partial first write still recovers from length zero.
+    let rotation = rotation_lock(&fixture.audit_path());
     std::fs::rename(
         fixture.audit_path(),
         fixture.dir.join("before-capture-failure.log"),
     )
     .unwrap();
     std::fs::create_dir(fixture.audit_path()).unwrap();
+    drop(rotation);
     audit
         .transitioned(
             "capture-failure-then-partial",
@@ -985,7 +977,9 @@ async fn partial_file_write_helper() {
         rlim_max: original.rlim_max,
     };
     assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limited) }, 0);
+    let rotation = rotation_lock(&fixture.audit_path());
     std::fs::remove_dir(fixture.audit_path()).unwrap();
+    drop(rotation);
     wait_until(std::time::Duration::from_secs(10), || {
         std::fs::metadata(fixture.audit_path())
             .map(|metadata| metadata.len() == 32)
@@ -1056,6 +1050,19 @@ async fn invalid_and_unimplemented_destinations_refuse_startup() {
     }
 }
 
+#[tokio::test]
+async fn an_unusable_rotation_sidecar_refuses_startup() {
+    let fixture = Fixture::new(200);
+    std::fs::create_dir(format!("{}.lock", fixture.audit_path().display())).unwrap();
+    let destination = format!("file://{}", fixture.audit_path().display());
+    let config = fixture.config(Some((&destination, false)));
+    let error = match app::build(&config).await {
+        Ok(_) => panic!("an unusable rotation sidecar must refuse startup"),
+        Err(error) => error,
+    };
+    assert!(error.message.contains("audit destination"), "{error}");
+}
+
 #[cfg(unix)]
 #[tokio::test]
 async fn a_destination_that_cannot_flush_refuses_startup() {
@@ -1079,6 +1086,42 @@ async fn an_incomplete_audit_file_tail_refuses_startup() {
         Err(error) => error,
     };
     assert!(error.message.contains("incomplete final record"), "{error}");
+}
+
+#[tokio::test]
+async fn unsafe_issuer_strings_refuse_startup() {
+    let fixture = Fixture::new(200);
+    for issuer in ["bad\"issuer", "bad\\issuer", "bad\nissuer"] {
+        let error = siros_flow_service::audit::Audit::from_config(
+            &Some(siros_flow_service::audit::AuditCfg {
+                destination: Some("stderr".to_owned()),
+                fail_closed: true,
+                issuer: Some(issuer.to_owned()),
+                kid: Some("audit-test".to_owned()),
+            }),
+            std::sync::Arc::new(FlakySigner::new(&fixture.verifier_key)),
+            "https://flow.example.org",
+        )
+        .await
+        .err()
+        .expect("an issuer that breaks outer JSONL is refused");
+        assert!(error.message.contains("audit issuer"), "{error}");
+    }
+
+    let error = siros_flow_service::audit::Audit::from_config(
+        &Some(siros_flow_service::audit::AuditCfg {
+            destination: Some("stderr".to_owned()),
+            fail_closed: true,
+            issuer: None,
+            kid: Some("audit-test".to_owned()),
+        }),
+        std::sync::Arc::new(FlakySigner::new(&fixture.verifier_key)),
+        "https://flow.example.org\ninvalid",
+    )
+    .await
+    .err()
+    .expect("the default issuer is validated too");
+    assert!(error.message.contains("audit issuer"), "{error}");
 }
 
 #[tokio::test]

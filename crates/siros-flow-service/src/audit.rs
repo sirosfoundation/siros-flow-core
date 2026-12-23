@@ -44,7 +44,7 @@ struct AuditEvent {
 /// must lock `<destination>.lock` exclusively around rename/copytruncate.
 struct FileBoundary {
     path: String,
-    _rotation_lock: std::fs::File,
+    rotation_lock: std::fs::File,
 }
 
 impl FileBoundary {
@@ -65,9 +65,17 @@ impl FileBoundary {
             .map(|_| {
                 Some(Self {
                     path: path.clone(),
-                    _rotation_lock: rotation_lock,
+                    rotation_lock,
                 })
             })
+    }
+
+    fn acquire_rotation_lock(&self) -> std::io::Result<()> {
+        self.rotation_lock.lock()
+    }
+
+    fn release_rotation_lock(&self) -> std::io::Result<()> {
+        self.rotation_lock.unlock()
     }
 
     fn restore(&self) -> std::io::Result<()> {
@@ -162,6 +170,14 @@ impl Audit {
             ));
         }
         let issuer = cfg.issuer.as_deref().unwrap_or(default_issuer).to_owned();
+        if issuer
+            .chars()
+            .any(|character| character == '"' || character == '\\' || character.is_control())
+        {
+            return Err(siros_flow_core::Error::configuration(
+                "audit issuer: quotes, backslashes, and control characters are not valid JSONL configuration",
+            ));
+        }
         let mut emitter = Emitter::new(
             signer,
             &issuer,
@@ -179,13 +195,17 @@ impl Audit {
             .spawn(move || {
                 // Startup validation happens on this dedicated thread, so
                 // a full Unix backlog cannot hang the async app builder.
-                if let Err(error) = destination
-                    .writer()
-                    .and_then(|mut writer| writer.flush())
-                    .and_then(|()| validate_file_tail(&destination))
-                {
-                    let _ = startup.send(Err(error.to_string()));
-                    return;
+                let startup_boundary = FileBoundary::capture(&destination).and_then(|boundary| {
+                    destination.writer().and_then(|mut writer| writer.flush())?;
+                    validate_file_tail(&destination)?;
+                    Ok(boundary)
+                });
+                match startup_boundary {
+                    Ok(boundary) => drop(boundary),
+                    Err(error) => {
+                        let _ = startup.send(Err(error.to_string()));
+                        return;
+                    }
                 }
                 let _ = startup.send(Ok(()));
 
@@ -251,18 +271,26 @@ impl Audit {
                                     // Without the rollback, retry_pending's
                                     // append would join JSON to a partial line.
                                     loop {
-                                        if boundary
-                                            .as_ref()
-                                            .is_some_and(|boundary| boundary.restore().is_err())
-                                        {
-                                            std::thread::sleep(std::time::Duration::from_millis(
-                                                100,
-                                            ));
-                                            continue;
+                                        if let Some(boundary) = boundary.as_ref() {
+                                            if boundary.acquire_rotation_lock().is_err()
+                                                || boundary.restore().is_err()
+                                            {
+                                                let _ = boundary.release_rotation_lock();
+                                                std::thread::sleep(
+                                                    std::time::Duration::from_millis(100),
+                                                );
+                                                continue;
+                                            }
                                         }
                                         match emitter.retry_pending() {
                                             Ok(_) => break,
                                             Err(_) => {
+                                                // A rotator may be exactly what
+                                                // repairs the destination. Let it
+                                                // in before the next relock+rescan.
+                                                if let Some(boundary) = boundary.as_ref() {
+                                                    let _ = boundary.release_rotation_lock();
+                                                }
                                                 std::thread::sleep(
                                                     std::time::Duration::from_millis(100),
                                                 );
