@@ -288,3 +288,27 @@ dir = "flows"
     let service = std::fs::read_to_string(root.join("examples/service/config.toml")).unwrap();
     Config::from_toml_str(&service).unwrap();
 }
+
+#[tokio::test]
+async fn an_expired_finalizing_record_sweeps_without_aborting() {
+    let store = MemoryFlowStore::new();
+    let mut instance = instance("finalizing");
+    instance.state = FlowState::Completed;
+    instance.finalizing = true;
+    store
+        .insert(FlowRecord::new(
+            "finalizing".to_owned(),
+            instance,
+            vec![1, 2, 3],
+        ))
+        .await
+        .unwrap();
+
+    // Completed + finalizing expires from its visible running state:
+    // the sweep completes, the marker clears, and sealed data is gone.
+    store.sweep(2_000, 3_600).await.unwrap();
+    let record = store.get("finalizing").await.unwrap().unwrap();
+    assert_eq!(record.instance.state, FlowState::Expired);
+    assert!(!record.instance.finalizing);
+    assert!(record.sealed_context.is_empty());
+}

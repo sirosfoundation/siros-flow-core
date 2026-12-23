@@ -964,6 +964,31 @@ Carried up from issuer-core, unchanged in spirit:
    primitive refusal.
 6. **Signing through the Signer interface** — issuance inside flows uses
    issuer-core's signer (HSM-capable); flow-core adds no signing of its own.
+7. **Audit events carry identifiers only** (issue #31): the optional
+   `[audit]` section enables one process-wide RFC 8417 SET emitter over
+   the request-object signer. The driver emits
+   `urn:siros:audit:flow:transitioned` after persisted lifecycle and
+   fetch outcomes with the flow id, from/to states, and outcome token —
+   never claim values, provider payloads, or token material. Delivery
+   errors propagate; `fail_closed` selects whether the audited operation
+   refuses. Completion is contingent on the final audit regardless of
+   `fail_closed`: a durable `finalizing` marker keeps the record non-terminal
+   until that delivery confirms; on failure the record is `failed` and the
+   sealed context is purged. Startup refuses an incomplete existing file
+   tail and validates the sidecar lock at startup. Issuer strings reject JSONL
+   quotes, backslashes, and control characters. File events wait for
+   successful boundary capture before signing or writing. File emission and
+   recovery hold `<destination>.lock` exclusively, releasing it between
+   failed attempts so a rotator can repair the destination; external rotators
+   MUST hold the same sidecar lock around rename or copytruncate. Under that
+   coordination, recovery recreates a missing destination and removes only
+   the current incomplete tail, with no rename over an independently rotated
+   destination and no scan/truncate
+   extension race. A complete unconfirmed line may
+   repeat the identical JWS, which consumers deduplicate by `jti`. A partial
+   write therefore cannot become an invalid appended record. Invalid
+   destinations refuse startup, and `https://` is refused as unimplemented
+   rather than silently falling back.
 
 ---
 

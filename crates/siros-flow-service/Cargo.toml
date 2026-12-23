@@ -11,6 +11,7 @@ siros-flow-core = { path = "../siros-flow-core" }
 siros-issuer-core = { workspace = true }
 siros-issuer-service = { workspace = true }
 siros-verifier-core = { workspace = true }
+siros-set = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
 serde_yaml = { workspace = true }
@@ -44,3 +45,4 @@ futures-util = "0.3"
 rcgen = { workspace = true }
 rustls-pki-types = { workspace = true }
 tower = { version = "0.5", features = ["util"] }
+libc = "0.2"

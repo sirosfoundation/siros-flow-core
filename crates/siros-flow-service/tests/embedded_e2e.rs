@@ -1074,7 +1074,7 @@ jwk_path = "{issuer_key_path}"
         unique.store = Arc::clone(&recording) as Arc<dyn siros_flow_service::FlowStore>;
         state
     };
-    let state = &*state;
+    let state = &state;
 
     // THE REFUSAL: the unissuable flow's start names the flow, the
     // step, and the credential — and persists NOTHING (§6.3's central

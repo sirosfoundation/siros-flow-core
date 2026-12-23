@@ -155,9 +155,29 @@ pub struct FlowInstance {
     pub position: FlowPosition,
     pub created_at_unix: i64,
     pub expires_at_unix: i64,
+    /// Service-owned finalization is in progress. The state stays
+    /// non-terminal until the final audit confirms; this is metadata,
+    /// not a lifecycle state, so no public success is visible early.
+    pub finalizing: bool,
 }
 
 impl FlowInstance {
+    /// The state shown to status/SSE readers. A finalizing completion is
+    /// not public success yet: it remains `running` until the final audit
+    /// confirms and clears the marker.
+    pub fn visible_state(&self) -> FlowState {
+        if self.finalizing {
+            FlowState::Running
+        } else {
+            self.state
+        }
+    }
+
+    /// Finality for stream closure and retention, not just the raw state.
+    pub fn is_final(&self) -> bool {
+        !self.finalizing && self.state.is_final()
+    }
+
     /// Start an instance over a loaded definition: Created → Running,
     /// every step Pending, the cursor at zero.
     pub fn start(definition: &FlowDefinition, now: i64, ttl_seconds: i64) -> Result<Self> {
@@ -182,6 +202,7 @@ impl FlowInstance {
             position: FlowPosition { cursor: 0, steps },
             created_at_unix: now,
             expires_at_unix,
+            finalizing: false,
         })
     }
 

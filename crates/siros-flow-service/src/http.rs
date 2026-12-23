@@ -375,7 +375,7 @@ async fn instance_events(
                         (state, instance, cursor, last_progress),
                     ));
                 }
-                if record.instance.state.is_final() {
+                if record.instance.is_final() {
                     // Final state + every event delivered: close.
                     return None;
                 }
@@ -485,7 +485,7 @@ async fn instance_status(
     Ok(Json(json!({
         "instance": instance,
         "flow": record.instance.flow,
-        "state": record.instance.state.label(),
+        "state": record.instance.visible_state().label(),
         "definition_digest": record.instance.definition_digest,
         "cursor": record.instance.position.cursor,
         "steps": steps,

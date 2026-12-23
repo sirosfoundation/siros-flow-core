@@ -8,6 +8,63 @@ use siros_flow_core::{Error, Result};
 
 use siros_flow_service::config::Config;
 
+/// Bounded, nonblocking process logging: a stalled stderr never blocks a
+/// Tokio worker or the SIGHUP handler, and write errors do not unwind it.
+static LOG_CHANNEL: std::sync::OnceLock<std::sync::mpsc::SyncSender<LogMessage>> =
+    std::sync::OnceLock::new();
+
+struct LogMessage {
+    text: String,
+    acknowledgement: Option<std::sync::mpsc::Sender<()>>,
+}
+
+fn queue_log(message: String) {
+    let sender = LOG_CHANNEL.get_or_init(|| {
+        let (sender, receiver) = std::sync::mpsc::sync_channel::<LogMessage>(64);
+        std::thread::Builder::new()
+            .name("siros-flow-logging".to_owned())
+            .spawn(move || {
+                use std::io::Write as _;
+                while let Ok(message) = receiver.recv() {
+                    let _ = writeln!(std::io::stderr(), "{}", message.text);
+                    if let Some(acknowledgement) = message.acknowledgement {
+                        let _ = acknowledgement.send(());
+                    }
+                }
+            })
+            .expect("the logging thread starts");
+        sender
+    });
+    let _ = sender.try_send(LogMessage {
+        text: message,
+        acknowledgement: None,
+    });
+}
+
+/// Drain fatal startup diagnostics before process exit, bounded so a
+/// stalled stderr cannot hang shutdown either.
+fn flush_logs() {
+    let Some(sender) = LOG_CHANNEL.get() else {
+        return;
+    };
+    let (acknowledgement, receipt) = std::sync::mpsc::channel();
+    if sender
+        .try_send(LogMessage {
+            text: String::new(),
+            acknowledgement: Some(acknowledgement),
+        })
+        .is_ok()
+    {
+        let _ = receipt.recv_timeout(std::time::Duration::from_millis(250));
+    }
+}
+
+macro_rules! log_line {
+    ($($arg:tt)*) => {
+        queue_log(format!($($arg)*))
+    };
+}
+
 fn main() {
     let mut args = std::env::args();
     let _program = args.next();
@@ -39,11 +96,13 @@ fn run_service(config_path: &str) {
         .expect("building the tokio runtime");
     runtime.block_on(async move {
         let text = std::fs::read_to_string(&config_path).unwrap_or_else(|e| {
-            eprintln!("siros-flow-service: reading {config_path}: {e}");
+            log_line!("siros-flow-service: reading {config_path}: {e}");
+            flush_logs();
             std::process::exit(1);
         });
         let mut config = Config::from_toml_str(&text).unwrap_or_else(|e| {
-            eprintln!("siros-flow-service: {e}");
+            log_line!("siros-flow-service: {e}");
+            flush_logs();
             std::process::exit(1);
         });
         // Env overrides (the compose/Fly deployments parameterize the
@@ -55,7 +114,8 @@ fn run_service(config_path: &str) {
             config.service.public_url = Some(public);
         }
         if let Err(e) = run(config).await {
-            eprintln!("siros-flow-service: {e}");
+            log_line!("siros-flow-service: {e}");
+            flush_logs();
             std::process::exit(1);
         }
     });
@@ -107,12 +167,12 @@ async fn run(config: Config) -> Result<()> {
                 }
                 match hot.reload() {
                     Ok(()) => {
-                        eprintln!(
+                        log_line!(
                             "siros-flow-service: signing set reloaded (the registrar's re-issue is live)"
                         );
                     }
                     Err(e) => {
-                        eprintln!(
+                        log_line!(
                             "siros-flow-service: signing set reload refused — the live generation stands: {e}"
                         );
                     }
@@ -122,11 +182,11 @@ async fn run(config: Config) -> Result<()> {
     }
 
     match app.embedded_issuer {
-        Some(identifier) => eprintln!(
+        Some(identifier) => log_line!(
             "siros-flow-service: listening on {bind} — {} flows, issuer {identifier} (embedded)",
             app.state.definitions.len(),
         ),
-        None => eprintln!(
+        None => log_line!(
             "siros-flow-service: listening on {bind} — {} flows (external issuer backend)",
             app.state.definitions.len(),
         ),
