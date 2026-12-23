@@ -655,7 +655,7 @@ async fn partial_file_write_helper() {
     let fixture = Fixture::new(200);
     let destination = format!("file://{}", fixture.audit_path().display());
     let mut signer = GatedSigner::new(&fixture.verifier_key);
-    signer.block_on = 3;
+    signer.block_on = 4;
     let rotation_signing_started = signer.started.clone();
     let release_rotation_signing = signer.release.clone();
     let audit = siros_flow_service::audit::Audit::from_config(
@@ -729,7 +729,52 @@ async fn partial_file_write_helper() {
         "partial-then-retried"
     );
 
-    // Rotate WHILE the third record is signing: the boundary belongs to the
+    // copytruncate retains the inode but shrinks below the captured length.
+    // Rollback must keep the complete first record, never extend with NULs.
+    let before_copytruncate = std::fs::read_to_string(fixture.audit_path()).unwrap();
+    let limited = libc::rlimit {
+        rlim_cur: before_copytruncate.len() as libc::rlim_t + 32,
+        rlim_max: original.rlim_max,
+    };
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limited) }, 0);
+    audit
+        .transitioned(
+            "copytruncate-after-partial",
+            siros_flow_core::engine::FlowState::Created,
+            siros_flow_core::engine::FlowState::Running,
+            "started",
+        )
+        .await
+        .expect_err("the copytruncate setup write is partial");
+    std::fs::write(
+        fixture.dir.join("copytruncate-archive.log"),
+        &before_copytruncate,
+    )
+    .unwrap();
+    std::fs::OpenOptions::new()
+        .write(true)
+        .open(fixture.audit_path())
+        .unwrap()
+        .set_len(before.len() as u64)
+        .unwrap();
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &original) }, 0);
+    wait_until(std::time::Duration::from_secs(10), || {
+        std::fs::read_to_string(fixture.audit_path())
+            .map(|content| content.lines().count() == 2 && content.ends_with('\n'))
+            .unwrap_or(false)
+    })
+    .await;
+    let content = std::fs::read_to_string(fixture.audit_path()).unwrap();
+    assert!(content.starts_with(&before));
+    assert!(!content.as_bytes().contains(&0));
+    let records = fixture.records();
+    assert_eq!(records.len(), 2);
+    assert_eq!(
+        records[1].2["events"][siros_set::uris::FLOW_TRANSITIONED]["flow"],
+        "copytruncate-after-partial"
+    );
+
+    // Rotate WHILE the fourth record is signing: the boundary belongs to the
     // old inode, but the partial delivery lands in the fresh empty file.
     let limited = libc::rlimit {
         rlim_cur: 32,
@@ -824,6 +869,53 @@ async fn partial_file_write_helper() {
     assert_eq!(
         records[1].2["events"][siros_set::uris::FLOW_TRANSITIONED]["flow"],
         "nonempty-replacement-preserves-complete-prefix"
+    );
+
+    // A failed capture retains the unsigned event. Once capture can create
+    // the file, a partial first write still recovers from length zero.
+    std::fs::rename(
+        fixture.audit_path(),
+        fixture.dir.join("before-capture-failure.log"),
+    )
+    .unwrap();
+    std::fs::create_dir(fixture.audit_path()).unwrap();
+    audit
+        .transitioned(
+            "capture-failure-then-partial",
+            siros_flow_core::engine::FlowState::Created,
+            siros_flow_core::engine::FlowState::Running,
+            "started",
+        )
+        .await
+        .expect_err("the directory prevents boundary capture");
+    let limited = libc::rlimit {
+        rlim_cur: 32,
+        rlim_max: original.rlim_max,
+    };
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &limited) }, 0);
+    std::fs::remove_dir(fixture.audit_path()).unwrap();
+    wait_until(std::time::Duration::from_secs(10), || {
+        std::fs::metadata(fixture.audit_path())
+            .map(|metadata| metadata.len() == 32)
+            .unwrap_or(false)
+    })
+    .await;
+    assert_eq!(unsafe { libc::setrlimit(libc::RLIMIT_FSIZE, &original) }, 0);
+    wait_until(std::time::Duration::from_secs(10), || {
+        std::fs::read_to_string(fixture.audit_path())
+            .map(|content| content.ends_with('\n'))
+            .unwrap_or(false)
+    })
+    .await;
+    let records = fixture.records();
+    assert_eq!(
+        records.len(),
+        1,
+        "the retained unsigned event delivers once"
+    );
+    assert_eq!(
+        records[0].2["events"][siros_set::uris::FLOW_TRANSITIONED]["flow"],
+        "capture-failure-then-partial"
     );
 }
 

@@ -49,26 +49,24 @@ struct FileBoundary {
 }
 
 impl FileBoundary {
-    fn capture(destination: &Destination) -> Option<std::io::Result<Self>> {
+    fn capture(destination: &Destination) -> std::io::Result<Option<Self>> {
         let Destination::File { path, .. } = destination else {
-            return None;
+            return Ok(None);
         };
-        Some(
-            std::fs::OpenOptions::new()
-                .append(true)
-                .create(true)
-                .open(path)
-                .and_then(|file| file.metadata())
-                .map(|metadata| {
-                    use std::os::unix::fs::MetadataExt as _;
-                    Self {
-                        path: path.clone(),
-                        confirmed_len: metadata.len(),
-                        device: metadata.dev(),
-                        inode: metadata.ino(),
-                    }
-                }),
-        )
+        std::fs::OpenOptions::new()
+            .append(true)
+            .create(true)
+            .open(path)
+            .and_then(|file| file.metadata())
+            .map(|metadata| {
+                use std::os::unix::fs::MetadataExt as _;
+                Some(Self {
+                    path: path.clone(),
+                    confirmed_len: metadata.len(),
+                    device: metadata.dev(),
+                    inode: metadata.ino(),
+                })
+            })
     }
 
     fn restore(&mut self) -> std::io::Result<()> {
@@ -92,8 +90,18 @@ impl FileBoundary {
             self.confirmed_len = complete_len;
             return Ok(());
         }
-        file.set_len(self.confirmed_len)?;
-        file.sync_all()
+        let rollback_len = if metadata.len() < self.confirmed_len {
+            // copytruncate keeps the inode but shortens the file. Never
+            // extend it back to the old length with NUL bytes: retain its
+            // complete records and remove only an incomplete tail.
+            complete_prefix_len(&file, metadata.len())?
+        } else {
+            self.confirmed_len
+        };
+        file.set_len(rollback_len)?;
+        file.sync_all()?;
+        self.confirmed_len = rollback_len;
+        Ok(())
     }
 }
 
@@ -212,12 +220,36 @@ impl Audit {
                         record,
                         acknowledgement,
                     } = event;
-                    let mut boundary =
-                        FileBoundary::capture(&destination).and_then(|boundary| boundary.ok());
+                    let mut acknowledgement = Some(acknowledgement);
+                    let mut boundary = match FileBoundary::capture(&destination) {
+                        Ok(boundary) => boundary,
+                        Err(error) => {
+                            // No signing or writing before the boundary is
+                            // known. Keep the UNSIGNED event queued in this
+                            // worker while capture retries after the refusal.
+                            let message =
+                                format!("audit delivery to {destination} failed: {error}");
+                            if let Some(acknowledgement) = acknowledgement.take() {
+                                let _ = acknowledgement.send(Err(message.clone()));
+                            }
+                            let _ = worker_diagnostics.try_send(format!(
+                                "siros-flow-service: audit delivery failed: {message}"
+                            ));
+                            loop {
+                                std::thread::sleep(std::time::Duration::from_millis(100));
+                                match FileBoundary::capture(&destination) {
+                                    Ok(boundary) => break boundary,
+                                    Err(_) => continue,
+                                }
+                            }
+                        }
+                    };
                     let mut result = emitter.emit_record(record.clone());
                     if let Err(error) = &result {
                         let message = error.to_string();
-                        let _ = acknowledgement.send(Err(message.clone()));
+                        if let Some(acknowledgement) = acknowledgement.take() {
+                            let _ = acknowledgement.send(Err(message.clone()));
+                        }
                         // The caller may already be gone: the worker owns
                         // the diagnostic too, so cancelled requests stay
                         // observable.
@@ -240,10 +272,6 @@ impl Audit {
                                     // Without the rollback, retry_pending's
                                     // append would join JSON to a partial line.
                                     loop {
-                                        if boundary.is_none() {
-                                            boundary = FileBoundary::capture(&destination)
-                                                .and_then(|boundary| boundary.ok());
-                                        }
                                         if boundary
                                             .as_mut()
                                             .is_some_and(|boundary| boundary.restore().is_err())
@@ -268,7 +296,7 @@ impl Audit {
                                 Ok(()) => break,
                             }
                         }
-                    } else {
+                    } else if let Some(acknowledgement) = acknowledgement {
                         let _ = acknowledgement.send(Ok(()));
                     }
                 }
